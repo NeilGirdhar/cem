@@ -1,6 +1,6 @@
 """Self-instrumental purification components."""
 
-from cem.sip.credit import Credit, CreditEmission, CreditOutputs, CreditState
+from cem.sip.credit import Credit, CreditEmission, CreditOutputs, RetainedEmission
 from cem.sip.emitter import Emitter, EmitterEmission, EmitterOutputs
 from cem.sip.explanatory_coupling import ExplanatoryCoupling
 from cem.sip.features import (
@@ -36,7 +36,6 @@ __all__ = [
     "Credit",
     "CreditEmission",
     "CreditOutputs",
-    "CreditState",
     "Emitter",
     "EmitterEmission",
     "EmitterOutputs",
@@ -53,6 +52,7 @@ __all__ = [
     "ProspectFeature",
     "ProspectFeatureOutputs",
     "RecruiterFeature",
+    "RetainedEmission",
     "RewardCritic",
     "RewardCriticOutputs",
     "SIPActionConfiguration",

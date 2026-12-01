@@ -7,7 +7,7 @@ import jax.numpy as jnp
 import jax.random as jr
 from efax import NormalNP, NormalPP
 from jax.lax import stop_gradient
-from tjax import JaxRealArray, KeyArray, PyTree
+from tjax import JaxRealArray, KeyArray
 
 from cem.framework.graph import CotangentTraining
 from cem.npn.gaussian import GaussianNeuralProjection
@@ -41,9 +41,9 @@ class _ObservationTraces(eqx.Module):
     shrinkage cotangent pull back to.
     """
 
-    mean: PyTree
-    precision: PyTree
-    shrinkage: PyTree
+    mean: GaussianNeuralProjection  # leaves carry the filter's stage axis
+    precision: GaussianNeuralProjection  # leaves carry the filter's stage axis
+    shrinkage: GaussianNeuralProjection  # leaves carry the filter's stage axis
 
 
 class EmitterEmission(SIPLossOutputs):
@@ -141,18 +141,18 @@ class Emitter(eqx.Module):
             predictor=predictor,
             raw_observation=raw_observation,
         )
-        mean_contribution = credit_emission.mean_contribution
+        moment_contribution = credit_emission.moment_contribution
         precision_contribution = credit_emission.precision_contribution
         mean_drift = self.observation_projection.drift(
             pullback,
             ObservationCoordinates(
-                mean=mean_contribution, precision=jnp.zeros_like(precision_contribution)
+                mean=moment_contribution, precision=jnp.zeros_like(precision_contribution)
             ),
         )
         precision_drift = self.observation_projection.drift(
             pullback,
             ObservationCoordinates(
-                mean=jnp.zeros_like(mean_contribution), precision=precision_contribution
+                mean=jnp.zeros_like(moment_contribution), precision=precision_contribution
             ),
         )
         shrinkage_drift = self.observation_projection.drift(
@@ -179,20 +179,19 @@ class Emitter(eqx.Module):
     ) -> tuple[eqx.nn.State, CreditOutputs, JaxRealArray]:
         """Credit the arriving goal to the retained emission, then retain this emission.
 
-        The baseline goal residual scales the mean trace, the quadratic goal residual scales the
-        precision trace, and the shrinkage trace applies at unit scale. The traces are read before
+        The quadratic goal residual scales the precision trace, and the mean and shrinkage traces
+        apply at unit scale: the mean trace records moment credit, which the arriving goal reaches
+        only through the goal moment map. The traces are read before
         this emission's drifts enter them, so every training signal for an emission arrives with
         the goal that follows it, and none arrives for an emission whose goal never does. Return
         the new state, the credit outputs, and the loss, which includes the losses that train the
-        goal and quadratic cost baselines.
+        goal and quadratic cost baselines and the goal moment map.
         """
         lag_filter = self.credit.lag_filter.value
         traces = state.get(self.trace_index)
         new_state, credit_outputs = self.credit.credit(state, emission.credit_emission, goal)
         loss = (
-            self.observation_projection.get_loss(
-                lag_filter.value(traces.mean), credit_outputs.baseline_goal_residual
-            )
+            self.observation_projection.get_loss(lag_filter.value(traces.mean), jnp.asarray(1.0))
             + self.observation_projection.get_loss(
                 lag_filter.value(traces.precision), credit_outputs.quadratic_goal_residual
             )
@@ -201,6 +200,7 @@ class Emitter(eqx.Module):
             )
             + credit_outputs.goal_baseline_loss
             + credit_outputs.quadratic_cost_loss
+            + credit_outputs.goal_moment_loss
         )
         new_state = new_state.set(
             self.trace_index,

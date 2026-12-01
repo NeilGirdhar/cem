@@ -1,6 +1,7 @@
 """Emitter and credit experiments: whether credit moves observations along their causal effects.
 
-See `sip.md`, tests 9–13.
+See `sip.md`, tests 9–11. Test 10 has two commands, `sip-inherited-credit` and
+`sip-inherited-credit-limits`.
 """
 
 import math
@@ -22,7 +23,12 @@ from cem.framework.graph import Model, ModelResult, NodeConfiguration
 from cem.framework.plotter import Run, Variant
 from cem.framework.plotter.plotter import PlottedSeries, Plotter
 from cem.framework.problem import DataSource, Problem
-from cem.framework.solution import Inference, InferenceResult, Telemetries, Telemetry
+from cem.framework.solution import (
+    Inference,
+    InferenceResult,
+    Telemetries,
+    Telemetry,
+)
 from cem.framework.solver import Solver, float_field, int_field
 from cem.npn.gaussian import GaussianNeuralProjection
 from cem.sip.credit import Credit
@@ -47,10 +53,11 @@ class DirectCreditConfiguration(NodeConfiguration):
 
     The goal residual is the goal minus the fitted goal baseline. Each vector flattens the
     observation map's trainable parameters in leaf order. The mean credit is the goal residual
-    times the recorded mean cotangent, the update direction that the goal contributes. The
-    shrinkage credit is the update that mean shrinkage contributes. The observational credit pairs
-    the same residual with the emitted value in place of the instrument. The Jacobian is the
-    derivative of the raw mean with respect to the parameters.
+    times the per-emission mean drift, the rule that moment credit replaced. The moment credit is
+    the pulled-back gain times the goal moment, which the emitter records. The shrinkage credit is
+    the update that mean shrinkage contributes. The observational credit pairs the same residual
+    with the emitted value in place of the instrument. The Jacobian is the derivative of the raw
+    mean with respect to the parameters.
     """
 
     gain: JaxRealArray  # scalar
@@ -58,6 +65,7 @@ class DirectCreditConfiguration(NodeConfiguration):
     goal: JaxRealArray  # scalar
     goal_residual: JaxRealArray  # scalar
     mean_credit: JaxRealArray  # (p,)
+    moment_credit: JaxRealArray  # (p,)
     shrinkage_credit: JaxRealArray  # (p,)
     observational_credit: JaxRealArray  # (p,)
     mean_jacobian: JaxRealArray  # (p,)
@@ -81,11 +89,14 @@ class _Measurement(eqx.Module):
     """One emission's credit measurements and the losses that fit its maps.
 
     The goal residual is the goal minus the fitted goal baseline. The instrument is the noised
-    instrument's mean before gain, and the substrate is the predictor substrate's mean. Each vector
+    instrument's mean before gain, and the substrate is the predictor substrate's mean. The goal
+    moment is the goal moment map's estimate from that substrate, per unit of gain. Each vector
     flattens the observation map's trainable parameters in leaf order:
-    - mean credit is the goal residual times the recorded mean cotangent;
-    - the mean drift is the recorded mean cotangent itself;
-    - raw-goal credit is the goal itself times that cotangent;
+    - mean credit is the goal residual times the per-emission mean drift, the rule that moment
+      credit replaced;
+    - moment credit is the pulled-back gain times the goal moment, which the emitter records;
+    - the mean drift is the pulled-back gain times the instrument's mean and precision;
+    - raw-goal credit is the goal itself times that drift;
     - shrinkage credit is the update that mean shrinkage contributes;
     - observational credit pairs the goal residual with the emitted value in place of the
       instrument;
@@ -98,13 +109,15 @@ class _Measurement(eqx.Module):
     goal_residual: JaxRealArray  # scalar
     instrument: JaxRealArray  # scalar
     substrate: JaxRealArray  # scalar
+    goal_moment: JaxRealArray  # scalar
     mean_credit: JaxRealArray  # (p,)
+    moment_credit: JaxRealArray  # (p,)
     mean_drift: JaxRealArray  # (p,)
     raw_goal_credit: JaxRealArray  # (p,)
     shrinkage_credit: JaxRealArray  # (p,)
     observational_credit: JaxRealArray  # (p,)
     mean_jacobian: JaxRealArray  # (p,)
-    baseline_loss: JaxRealArray  # scalar, the goal and quadratic cost baseline losses
+    credit_map_loss: JaxRealArray  # scalar, the losses of both baselines and the goal moment map
     instrument_loss: JaxRealArray  # scalar
 
 
@@ -145,21 +158,28 @@ def _measure_credit(
         return _flatten(parameters)
 
     instrument = emission.noised_instrument.to_precision_parametrization()
-    mean_drift = _flatten(emission.mean_drift)
+    mean_drift = pull_back_mean(gain * instrument.precision * instrument.mean)
+    substrate = emission.credit_emission.retained.predictor_substrate
     return _Measurement(
         gain=gain,
         value=value,
         goal=goal,
         goal_residual=goal_residual,
         instrument=instrument.mean[0],
-        substrate=emission.credit_emission.predictor_substrate.mean()[0],
+        substrate=substrate.mean()[0],
+        goal_moment=emitter.credit.goal_moment_map.infer(substrate).mean()[0],
         mean_credit=goal_residual * mean_drift,
+        moment_credit=_flatten(emission.mean_drift),
         mean_drift=mean_drift,
         raw_goal_credit=goal * mean_drift,
         shrinkage_credit=pull_back_mean(emission.credit_emission.shrinkage_cotangent),
         observational_credit=goal_residual * pull_back_mean(gain * instrument.precision * value),
         mean_jacobian=pull_back_mean(jnp.ones(1)),
-        baseline_loss=credit_outputs.goal_baseline_loss + credit_outputs.quadratic_cost_loss,
+        credit_map_loss=(
+            credit_outputs.goal_baseline_loss
+            + credit_outputs.quadratic_cost_loss
+            + credit_outputs.goal_moment_loss
+        ),
         instrument_loss=emission.loss,
     )
 
@@ -186,13 +206,14 @@ class DirectCreditModel(Model):
     The model stores the emitter's maps and assembles the emitter for each example, then credits
     the goal to that example's emission alone, as the lag filter does when the goal arrives at the
     next step. Its loss holds the observation and instrument maps fixed, so training fits only the
-    goal and quadratic cost baselines.
+    credit maps: the goal and quadratic cost baselines and the goal moment map.
     """
 
     observation_map: GaussianNeuralProjection
     instrument_map: GaussianNeuralProjection
     goal_baseline_map: GaussianNeuralProjection
     quadratic_cost_baseline_map: GaussianNeuralProjection
+    goal_moment_map: GaussianNeuralProjection
     scenario: DirectCreditScenario = eqx.field(static=True)
 
     @classmethod
@@ -211,12 +232,15 @@ class DirectCreditModel(Model):
             instrument_map=_with_output_weight(projection(), 0.0),
             goal_baseline_map=projection(),
             quadratic_cost_baseline_map=projection(),
+            goal_moment_map=projection(),
             scenario=scenario,
         )
 
     def emitter(self) -> Emitter:
         """Assemble a controllable emitter from the maps, with empty traces."""
-        credit = Credit.create(self.goal_baseline_map, self.quadratic_cost_baseline_map)
+        credit = Credit.create(
+            self.goal_baseline_map, self.quadratic_cost_baseline_map, self.goal_moment_map
+        )
         return Emitter.create(
             observation_map=self.observation_map,
             instrument_map=self.instrument_map,
@@ -235,7 +259,7 @@ class DirectCreditModel(Model):
     ) -> ModelResult:
         """Measure the emission's credit and fit the baselines to its goal and cost.
 
-        See `_measure_credit`. The loss fits the goal and quadratic cost baselines.
+        See `_measure_credit`. The loss fits the credit maps.
         """
         assert isinstance(observation, DirectCreditState)
         absent = NormalNP(jnp.zeros(1), jnp.zeros(1))
@@ -253,12 +277,13 @@ class DirectCreditModel(Model):
             goal=measurement.goal,
             goal_residual=measurement.goal_residual,
             mean_credit=measurement.mean_credit,
+            moment_credit=measurement.moment_credit,
             shrinkage_credit=measurement.shrinkage_credit,
             observational_credit=measurement.observational_credit,
             mean_jacobian=measurement.mean_jacobian,
         )
         return ModelResult(
-            loss=measurement.baseline_loss,
+            loss=measurement.credit_map_loss,
             configurations=frozendict({_FEATURE_NODE: configuration}),
             state=state,
         )
@@ -305,9 +330,10 @@ class Alignment:
 class DirectCreditScores:
     """One run's expected credit vectors, the oracle gradients, and their alignments.
 
-    Each expectation is a mean over the run's held-out emissions. The causal gradient is the
-    derivative of the expected goal with respect to the observation map's parameters, β E[∂μ/∂θ].
-    The gain-weighted gradient is the derivative of the expected gain-weighted goal, β E[γ ∂μ/∂θ].
+    Each expectation is a mean over the run's held-out emissions. The goal responds to the value
+    through the gain, so the causal gradient, the derivative of the expected goal with respect to
+    the observation map's parameters, is β E[γ ∂μ/∂θ]. The gain-weighted gradient β E[γ² ∂μ/∂θ]
+    counts the gain twice; it equals the causal gradient under unit gain.
     The confounded slope is the regression slope of the goal on the emitted value. The goal
     baseline is the fitted baseline's mean on the held-out emissions, for comparison with their
     mean goal.
@@ -317,14 +343,16 @@ class DirectCreditScores:
     goal_baseline: float
     mean_goal: float
     mean_credit: list[float]
+    moment_credit: list[float]
     shrinkage_credit: list[float]
     observational_credit: list[float]
     causal_gradient: list[float]
     gain_weighted_gradient: list[float]
-    causal: Alignment
-    gain_weighted: Alignment
-    with_shrinkage: Alignment
-    observational: Alignment
+    causal: Alignment  # mean credit and the causal gradient
+    gain_weighted: Alignment  # mean credit and the gain-weighted gradient
+    moment: Alignment  # moment credit and the causal gradient
+    with_shrinkage: Alignment  # moment and shrinkage credit and the causal gradient
+    observational: Alignment  # observational credit and the causal gradient
 
 
 def score_direct_credit_run(run: Run, scenario: DirectCreditScenario) -> DirectCreditScores:
@@ -341,31 +369,37 @@ def score_direct_credit_run(run: Run, scenario: DirectCreditScenario) -> DirectC
     goal_baseline = goal - np.asarray(samples.goal_residual).ravel()
     jacobian = vectors(samples.mean_jacobian)
     mean_credit = vectors(samples.mean_credit).mean(axis=0)
+    moment_credit = vectors(samples.moment_credit).mean(axis=0)
     shrinkage_credit = vectors(samples.shrinkage_credit).mean(axis=0)
     observational_credit = vectors(samples.observational_credit).mean(axis=0)
-    causal_gradient = scenario.causal_effect * jacobian.mean(axis=0)
-    gain_weighted_gradient = scenario.causal_effect * (gain[:, np.newaxis] * jacobian).mean(axis=0)
+    gain_jacobian = gain[:, np.newaxis] * jacobian
+    causal_gradient = scenario.causal_effect * gain_jacobian.mean(axis=0)
+    gain_weighted_gradient = scenario.causal_effect * (gain[:, np.newaxis] * gain_jacobian).mean(
+        axis=0
+    )
     return DirectCreditScores(
         confounded_slope=float(np.cov(goal, value)[0, 1] / np.var(value, ddof=1)),
         goal_baseline=float(goal_baseline.mean()),
         mean_goal=float(goal.mean()),
         mean_credit=mean_credit.tolist(),
+        moment_credit=moment_credit.tolist(),
         shrinkage_credit=shrinkage_credit.tolist(),
         observational_credit=observational_credit.tolist(),
         causal_gradient=causal_gradient.tolist(),
         gain_weighted_gradient=gain_weighted_gradient.tolist(),
         causal=Alignment.between(mean_credit, causal_gradient),
         gain_weighted=Alignment.between(mean_credit, gain_weighted_gradient),
-        with_shrinkage=Alignment.between(mean_credit + shrinkage_credit, causal_gradient),
+        moment=Alignment.between(moment_credit, causal_gradient),
+        with_shrinkage=Alignment.between(moment_credit + shrinkage_credit, causal_gradient),
         observational=Alignment.between(observational_credit, causal_gradient),
     )
 
 
 class DirectCreditSolver(Solver[DirectCreditProblem]):
-    """Fit an emitter's credit baselines, then measure its credit on held-out samples.
+    """Fit an emitter's credit maps, then measure its credit on held-out samples.
 
-    Training batches fit only the goal and quadratic cost baselines, at the fixed operating point.
-    Measurement then holds the fitted baselines fixed.
+    Training batches fit only the credit maps, at the fixed operating point. Measurement then holds
+    them fixed.
     """
 
     _: KW_ONLY
@@ -435,11 +469,12 @@ class DirectCreditPlotter(Plotter):
             {
                 "causal": ("Mean credit and causal gradient", angles(lambda s: s.causal)),
                 "gain weighted": (
-                    "Mean credit and gain-weighted causal gradient",
+                    "Mean credit and gain-weighted gradient",
                     angles(lambda s: s.gain_weighted),
                 ),
+                "moment": ("Moment credit and causal gradient", angles(lambda s: s.moment)),
                 "with shrinkage": (
-                    "Mean and shrinkage credit and causal gradient",
+                    "Moment and shrinkage credit and causal gradient",
                     angles(lambda s: s.with_shrinkage),
                 ),
                 "observational": (
@@ -467,12 +502,13 @@ DIRECT_CREDIT_SCENARIOS = {
 
 
 class DirectCreditExperiment(SeededExperiment):
-    """Test 9: whether a controllable feature's mean credit follows the goal's causal gradient.
+    """Test 9: whether a controllable feature's credit follows the goal's causal gradient.
 
-    The goal's confounded correlation with the feature opposes its causal effect. Both conditions
-    measure credit at the same operating point on held-out emissions. The unit-gain condition
-    weights every emission equally. Under endogenous gain, the gain is
-    0.5 + 0.2 tanh(U) + γ̃, so credit weights emissions by a gain that depends on the confounder.
+    The goal's confounded correlation with the feature opposes its causal effect, and the goal
+    responds to the feature's value through its gain. Both conditions measure credit at the same
+    operating point on held-out emissions. The unit-gain condition weights every emission equally.
+    Under endogenous gain, the gain is 0.5 + 0.2 tanh(U) + γ̃, which depends on the confounder.
+    Moment credit, which the emitter applies, is measured beside per-emission mean credit.
     """
 
     def __init__(
@@ -504,13 +540,18 @@ class InheritedCreditConfiguration(DirectCreditConfiguration):
 
     The instrument is the inherited instrument's mean, and the substrate is the predictor
     substrate's mean. The mean drift is the recorded mean cotangent, and raw-goal credit is the
-    goal itself times that cotangent.
+    goal itself times that cotangent. Moment credit is the pulled-back gain times the goal moment
+    that the goal moment map estimates from the substrate. The goal derivative is the goal's causal
+    derivative with respect to the emitted value, at that value.
     """
 
     instrument: JaxRealArray  # scalar
     substrate: JaxRealArray  # scalar
     mean_drift: JaxRealArray  # (p,)
     raw_goal_credit: JaxRealArray  # (p,)
+    goal_moment: JaxRealArray  # scalar
+    moment_credit: JaxRealArray  # (p,)
+    goal_derivative: JaxRealArray  # scalar
 
 
 class InheritedCreditModel(Model):
@@ -521,14 +562,15 @@ class InheritedCreditModel(Model):
     where mean shrinkage would hold it. The gain-weighted instrument loss then centres the fitted
     instrument too, as the mean-credit argument assumes. The emitter injects no noise; the
     instrument map predicts the raw observation from the parent's instrument. Training fits that
-    first stage and the goal and quadratic cost baselines, and holds the observation map fixed.
+    first stage and the credit maps, and holds the observation map fixed. Each sample defines its
+    own goal, so the model can keep training when the goal changes.
     """
 
     observation_map: GaussianNeuralProjection
     instrument_map: GaussianNeuralProjection
     goal_baseline_map: GaussianNeuralProjection
     quadratic_cost_baseline_map: GaussianNeuralProjection
-    scenario: InheritedCreditScenario = eqx.field(static=True)
+    goal_moment_map: GaussianNeuralProjection
 
     @classmethod
     def create(cls, scenario: InheritedCreditScenario, *, streams: Mapping[str, RngStream]) -> Self:
@@ -552,12 +594,14 @@ class InheritedCreditModel(Model):
             instrument_map=projection(),
             goal_baseline_map=projection(),
             quadratic_cost_baseline_map=projection(),
-            scenario=scenario,
+            goal_moment_map=projection(),
         )
 
     def emitter(self) -> Emitter:
         """Assemble a non-controllable emitter from the maps, with empty traces."""
-        credit = Credit.create(self.goal_baseline_map, self.quadratic_cost_baseline_map)
+        credit = Credit.create(
+            self.goal_baseline_map, self.quadratic_cost_baseline_map, self.goal_moment_map
+        )
         return Emitter.create(
             observation_map=self.observation_map,
             instrument_map=self.instrument_map,
@@ -574,10 +618,9 @@ class InheritedCreditModel(Model):
         streams: Mapping[str, RngStream],
         inference: bool,
     ) -> ModelResult:
-        """Measure the emission's credit and fit the first stage and baselines.
+        """Measure the emission's credit and fit the first stage and credit maps.
 
-        See `_measure_credit`. The loss sums the instrument loss and the goal and quadratic cost
-        baseline losses.
+        See `_measure_credit`. The loss sums the instrument loss and the credit maps' losses.
         """
         assert isinstance(observation, InheritedCreditState)
         measurement = _measure_credit(
@@ -586,7 +629,7 @@ class InheritedCreditModel(Model):
             content=observation.content,
             predictor=observation.predictor,
             gain_observation=observation.gain,
-            goal_of=lambda value: self.scenario.goal(value, observation.sample),
+            goal_of=observation.sample.goal,
         )
         configuration = InheritedCreditConfiguration(
             gain=measurement.gain,
@@ -601,9 +644,12 @@ class InheritedCreditModel(Model):
             substrate=measurement.substrate,
             mean_drift=measurement.mean_drift,
             raw_goal_credit=measurement.raw_goal_credit,
+            goal_moment=measurement.goal_moment,
+            moment_credit=measurement.moment_credit,
+            goal_derivative=observation.sample.goal_derivative(measurement.value),
         )
         return ModelResult(
-            loss=measurement.baseline_loss + measurement.instrument_loss,
+            loss=measurement.credit_map_loss + measurement.instrument_loss,
             configurations=frozendict({_FEATURE_NODE: configuration}),
             state=state,
         )
@@ -638,15 +684,26 @@ class InheritedCreditScores:
     """One run's fitted maps, expected credit vectors, oracle gradients, and their alignments.
 
     Each expectation is a mean over the run's held-out emissions. The target gradient is the
-    gain-weighted causal gradient β E[γ ∂μ/∂θ], which equals the causal gradient β E[∂μ/∂θ] under
-    unit gain. Three forms of credit scale the same recorded mean cotangent: raw-goal credit uses
-    the goal itself, constant-baseline credit subtracts the held-out mean goal, and mean credit
-    subtracts the fitted goal baseline, which reads the substrate.
+    causal gradient E[G'(x) ∂μ/∂θ], where G'(x) is the goal's causal derivative at the emitted
+    value x. The goal responds to x through the gain, so G'(x) already carries the gain once. The
+    gain-weighted gradient E[γ G'(x) ∂μ/∂θ], which counts the gain twice, is recorded for
+    comparison; it equals the target under unit gain. Three forms
+    of credit scale the same recorded mean cotangent: raw-goal credit uses the goal itself,
+    constant-baseline credit subtracts the held-out mean goal, and mean credit subtracts the
+    fitted goal baseline, which reads the substrate. Moment credit instead pulls back the gain
+    times the fitted goal moment.
 
     Three diagnostics check the fitted maps. The first-stage slope regresses the emitted value on
     the instrument, which an exact first stage puts at one. The instrument mean should be near
     zero, as should the baseline slope, which regresses the goal residual on the substrate. The
-    confounded slope regresses the goal on the value.
+    confounded slope regresses the goal on the value. The goal moment is the mean fitted moment
+    per unit of gain.
+
+    The upper alignments score mean and moment credit where the context, which the substrate
+    reveals, is nonnegative. Each is the inner product of that region's share of the credit with
+    its share of the target gradient, divided by the norms of the whole credit and of that share
+    of the gradient. It is zero where credit makes no update and negative where credit descends
+    the goal.
     """
 
     confounded_slope: float
@@ -654,24 +711,27 @@ class InheritedCreditScores:
     instrument_mean: float
     baseline_slope: float
     mean_residual: float
+    goal_moment: float
     mean_credit: list[float]
+    moment_credit: list[float]
     raw_goal_credit: list[float]
     constant_baseline_credit: list[float]
     shrinkage_credit: list[float]
     observational_credit: list[float]
     causal_gradient: list[float]
     gain_weighted_gradient: list[float]
-    target: Alignment  # mean credit and the gain-weighted gradient
-    raw_goal: Alignment  # raw-goal credit and the gain-weighted gradient
-    constant_baseline: Alignment  # constant-baseline credit and the gain-weighted gradient
-    causal: Alignment  # mean credit and the causal gradient
-    with_shrinkage: Alignment  # mean and shrinkage credit and the gain-weighted gradient
+    target: Alignment  # mean credit and the causal gradient
+    raw_goal: Alignment  # raw-goal credit and the causal gradient
+    constant_baseline: Alignment  # constant-baseline credit and the causal gradient
+    moment: Alignment  # moment credit and the causal gradient
+    gain_weighted: Alignment  # mean credit and the gain-weighted gradient
+    with_shrinkage: Alignment  # mean and shrinkage credit and the causal gradient
     observational: Alignment  # observational credit and the causal gradient
+    upper_mean: float
+    upper_moment: float
 
 
-def score_inherited_credit_run(
-    run: Run, scenario: InheritedCreditScenario
-) -> InheritedCreditScores:
+def score_inherited_credit_run(run: Run) -> InheritedCreditScores:
     samples = run.inference_results.telemetries[InheritedCreditTelemetry()]
     assert isinstance(samples, InheritedCreditConfiguration)
 
@@ -685,40 +745,57 @@ def score_inherited_credit_run(
     gain, value, goal = scalars(samples.gain), scalars(samples.value), scalars(samples.goal)
     instrument, residual = scalars(samples.instrument), scalars(samples.goal_residual)
     jacobian = np.asarray(samples.mean_jacobian).reshape(gain.size, -1)
+    derivative = scalars(samples.goal_derivative)[:, np.newaxis]
+    upper = scalars(samples.substrate)[:, np.newaxis] >= 0.0
     mean_credit = mean_vector(samples.mean_credit)
+    moment_credit = mean_vector(samples.moment_credit)
     raw_goal_credit = mean_vector(samples.raw_goal_credit)
     constant_baseline_credit = raw_goal_credit - goal.mean() * mean_vector(samples.mean_drift)
     shrinkage_credit = mean_vector(samples.shrinkage_credit)
     observational_credit = mean_vector(samples.observational_credit)
-    causal_gradient = scenario.causal_effect * jacobian.mean(axis=0)
-    gain_weighted_gradient = scenario.causal_effect * (gain[:, np.newaxis] * jacobian).mean(axis=0)
+    target_samples = derivative * jacobian
+    causal_gradient = target_samples.mean(axis=0)
+    gain_weighted_gradient = (gain[:, np.newaxis] * target_samples).mean(axis=0)
+    upper_target = (upper * target_samples).mean(axis=0)
+
+    def upper_alignment(credit_samples: JaxRealArray, credit: np.ndarray) -> float:
+        upper_credit = (upper * np.asarray(credit_samples).reshape(gain.size, -1)).mean(axis=0)
+        return float(
+            upper_credit @ upper_target / (np.linalg.norm(credit) * np.linalg.norm(upper_target))
+        )
+
     return InheritedCreditScores(
         confounded_slope=_slope(goal, value),
         first_stage_slope=_slope(value, instrument),
         instrument_mean=float(instrument.mean()),
         baseline_slope=_slope(residual, scalars(samples.substrate)),
         mean_residual=float(residual.mean()),
+        goal_moment=float(scalars(samples.goal_moment).mean()),
         mean_credit=mean_credit.tolist(),
+        moment_credit=moment_credit.tolist(),
         raw_goal_credit=raw_goal_credit.tolist(),
         constant_baseline_credit=constant_baseline_credit.tolist(),
         shrinkage_credit=shrinkage_credit.tolist(),
         observational_credit=observational_credit.tolist(),
         causal_gradient=causal_gradient.tolist(),
         gain_weighted_gradient=gain_weighted_gradient.tolist(),
-        target=Alignment.between(mean_credit, gain_weighted_gradient),
-        raw_goal=Alignment.between(raw_goal_credit, gain_weighted_gradient),
-        constant_baseline=Alignment.between(constant_baseline_credit, gain_weighted_gradient),
-        causal=Alignment.between(mean_credit, causal_gradient),
-        with_shrinkage=Alignment.between(mean_credit + shrinkage_credit, gain_weighted_gradient),
+        target=Alignment.between(mean_credit, causal_gradient),
+        raw_goal=Alignment.between(raw_goal_credit, causal_gradient),
+        constant_baseline=Alignment.between(constant_baseline_credit, causal_gradient),
+        moment=Alignment.between(moment_credit, causal_gradient),
+        gain_weighted=Alignment.between(mean_credit, gain_weighted_gradient),
+        with_shrinkage=Alignment.between(mean_credit + shrinkage_credit, causal_gradient),
         observational=Alignment.between(observational_credit, causal_gradient),
+        upper_mean=upper_alignment(samples.mean_credit, mean_credit),
+        upper_moment=upper_alignment(samples.moment_credit, moment_credit),
     )
 
 
 class InheritedCreditSolver(Solver[InheritedCreditProblem]):
-    """Fit an inherited emitter's first stage and credit baselines, then measure its credit.
+    """Fit an inherited emitter's first stage and credit maps, then measure its credit.
 
-    Training batches fit the instrument map and the goal and quadratic cost baselines at the fixed
-    operating point. Measurement then holds them fixed.
+    Training batches fit the instrument map and the credit maps at the fixed operating point.
+    Measurement then holds them fixed.
     """
 
     _: KW_ONLY
@@ -763,10 +840,8 @@ class InheritedCreditPlotter(Plotter):
     @override
     def plotted_series(self, runs: Sequence[Run]) -> PlottedSeries:
         scores = {
-            condition: [
-                score_inherited_credit_run(run, scenario) for run in seed_runs(runs, condition)
-            ]
-            for condition, scenario in self.conditions.items()
+            condition: [score_inherited_credit_run(run) for run in seed_runs(runs, condition)]
+            for condition in self.conditions
         }
 
         def angles(alignment: Callable[[InheritedCreditScores], Alignment]) -> list[list[float]]:
@@ -787,6 +862,7 @@ class InheritedCreditPlotter(Plotter):
                     "Constant-baseline credit and target gradient",
                     angles(lambda s: s.constant_baseline),
                 ),
+                "moment": ("Moment credit and target gradient", angles(lambda s: s.moment)),
                 "observational": (
                     "Observational credit and causal gradient",
                     angles(lambda s: s.observational),
@@ -826,6 +902,9 @@ INHERITED_CREDIT_SCENARIOS = {
 class InheritedCreditExperiment(SeededExperiment):
     """Test 10: whether an inherited feature's mean credit follows the goal's causal gradient.
 
+    This is test 10's first command, `sip-inherited-credit`; `sip-inherited-credit-limits` is
+    its second.
+
     The feature's only experiments come from its parent, so the draw changes both the instrument
     and the observation map's parameter derivative. Every condition adds 2 to the goal and
     measures credit on held-out emissions, with the confounder hidden from the substrate:
@@ -833,6 +912,8 @@ class InheritedCreditExperiment(SeededExperiment):
     - gain 0.5 + 0.2 tanh(V) + γ̃, which depends on the hidden confounder V;
     - gain 0.5 + 0.2 tanh(C) + γ̃, which depends on the context C that the substrate reveals;
     - gain 0.5 + γ̃ with γ̃ uniform on [-0.4, 0.4], which depends on neither.
+
+    Moment credit, which pulls back the gain times the fitted goal moment, is measured alongside.
     """
 
     def __init__(
@@ -857,3 +938,94 @@ class InheritedCreditExperiment(SeededExperiment):
 
 
 sip_inherited_credit_experiment = InheritedCreditExperiment()
+
+
+class InheritedCreditLimitsPlotter(Plotter):
+    """Compare each condition's mean and moment credit with its target gradient.
+
+    The bars show the angle between each expected update and the target gradient. The seed scores
+    record every inherited-credit score, including the upper-region alignments.
+    """
+
+    _: KW_ONLY
+    conditions: Sequence[str] = field(static=True)
+
+    @override
+    def telemetries(self) -> Telemetries:
+        return Telemetries((InheritedCreditTelemetry(),))
+
+    @override
+    def plotted_series(self, runs: Sequence[Run]) -> PlottedSeries:
+        scores = {
+            condition: [score_inherited_credit_run(run) for run in seed_runs(runs, condition)]
+            for condition in self.conditions
+        }
+
+        def angles(alignment: Callable[[InheritedCreditScores], Alignment]) -> list[list[float]]:
+            return [
+                [alignment(score).angle for score in seed_scores] for seed_scores in scores.values()
+            ]
+
+        return bar_chart(
+            list(self.conditions),
+            {
+                "target": ("Mean credit", angles(lambda s: s.target)),
+                "moment": ("Moment credit", angles(lambda s: s.moment)),
+            },
+        ) | {
+            "seed scores": {
+                condition: [asdict(score) for score in seed_scores]
+                for condition, seed_scores in scores.items()
+            }
+        }
+
+
+CURVED_GOAL = "Curved goal"
+WEAK_EXPERIMENTS = "Weak experiments"
+UNEXPERIMENTED_REGION = "Unexperimented region"
+INHERITED_CREDIT_LIMIT_SCENARIOS = {
+    CURVED_GOAL: InheritedCreditScenario(goal_offset=_GOAL_OFFSET, goal_curvature=0.5),
+    WEAK_EXPERIMENTS: InheritedCreditScenario(
+        goal_offset=_GOAL_OFFSET, upper_causal_effect=-1.0, upper_noise_scale=0.1
+    ),
+    UNEXPERIMENTED_REGION: InheritedCreditScenario(
+        goal_offset=_GOAL_OFFSET, upper_causal_effect=-1.0, upper_noise_scale=0.0
+    ),
+}
+
+
+class InheritedCreditLimitsExperiment(SeededExperiment):
+    """Test 10, limits: where moment credit is weaker than per-emission mean credit.
+
+    This is test 10's second command, `sip-inherited-credit-limits`. It asks whether moment
+    credit keeps following the target gradient where a learned map may fail.
+
+    Each condition uses the inherited setup of test 10 with unit gain and a goal offset of 2:
+    - a curved goal, G'(x) = 1 + x / 2, whose slope varies with the hidden part of the value;
+    - a goal whose slope is 1 for negative context and -1 for nonnegative context, where the
+      parent's noise shrinks to a tenth;
+    - the same goal with no noise at all for nonnegative context.
+    """
+
+    def __init__(
+        self, solver: InheritedCreditSolver | None = None, *, seeds: int = SEED_COUNT
+    ) -> None:
+        solver = InheritedCreditSolver() if solver is None else solver
+        super().__init__(
+            name="sip-inherited-credit-limits",
+            variants=[
+                Variant(label=condition, solver=replace(solver, scenario=scenario))
+                for condition, scenario in INHERITED_CREDIT_LIMIT_SCENARIOS.items()
+            ],
+            plotters=[
+                InheritedCreditLimitsPlotter(
+                    name="inherited-credit-limit-angles",
+                    title="Angles between expected mean and moment credit and the target gradient",
+                    conditions=tuple(INHERITED_CREDIT_LIMIT_SCENARIOS),
+                )
+            ],
+            sweep=[{"seed": seed} for seed in range(seeds)],
+        )
+
+
+sip_inherited_credit_limits_experiment = InheritedCreditLimitsExperiment()

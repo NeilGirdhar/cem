@@ -29,13 +29,17 @@ from cem.sip.experiments.emitter_credit import (
 from cem.sip.experiments.scenarios import InheritedCreditScenario
 
 _SEEDS = 2
-# Credit that follows its gradient lies within about 1.5° of it.
+# Credit that follows its gradient lies within about 2.5° of it.
 _ALIGNED = 4.0
-# A constant baseline misses the context-dependent goal level by about 12°.
-_CONSTANT_MISALIGNED = 8.0
-# The hidden confounder tilts mean credit by about 39° from the gain-weighted gradient.
-_CONFOUNDED_MISALIGNED = 20.0
-# The goal offset turns raw-goal credit at least 37° from the gradient.
+# Per-emission credit is noisier: within 7.5° in every seed of five.
+_NOISY_ALIGNED = 9.0
+# A constant baseline misses the context-dependent goal level by at least 16°.
+_CONSTANT_MISALIGNED = 10.0
+# The hidden level and the doubled gain tilt mean credit at least 55° under confounded gain.
+_CONFOUNDED_MISALIGNED = 30.0
+# Mean credit counts the gain twice, which the substrate predicts under context gain: at least 7°.
+_DOUBLED_GAIN = 5.0
+# The goal offset turns raw-goal credit at least 53° from the gradient.
 _RAW_MISALIGNED = 30.0
 # Tolerances for the fitted first stage and goal baseline.
 _FIRST_STAGE = 0.3
@@ -57,10 +61,13 @@ def test_confounded_correlation_opposes_the_causal_effect(condition: str) -> Non
     scenario = INHERITED_CREDIT_SCENARIOS[condition]
     sample = scenario.samples(jr.key(0), 100_000)
     value = sample.context + sample.injected_noise + sample.confounder
-    goal = np.asarray(scenario.goal(value, sample))
+    goal = np.asarray(sample.goal(value))
     slope = np.cov(goal, np.asarray(value))[0, 1] / np.var(np.asarray(value), ddof=1)
+    # The goal responds to the value through the gain, so its slope is about the mean gain times
+    # the causal effect, less the confounder's 4/3.
     assert scenario.causal_effect > 0
-    assert slope == pytest.approx(-1 / 3, abs=0.03)
+    assert slope < 0
+    assert slope == pytest.approx(scenario.base_gain * scenario.causal_effect - 4 / 3, abs=0.05)
 
 
 @pytest.mark.parametrize("condition", list(INHERITED_CREDIT_SCENARIOS))
@@ -105,7 +112,10 @@ def test_operating_point_centres_the_gain_weighted_raw_mean() -> None:
 
 
 def test_credit_scales_the_recorded_cotangent() -> None:
-    """Mean credit uses the goal residual, and raw-goal credit uses the goal itself."""
+    """Mean credit scales the cotangent by the goal residual and raw-goal credit by the goal.
+
+    Moment credit pulls back the gain times the goal moment.
+    """
     model = _model(EXOGENOUS_GAIN)
     result = model.infer(
         _state(EXOGENOUS_GAIN),
@@ -118,6 +128,10 @@ def test_credit_scales_the_recorded_cotangent() -> None:
     drift = configuration.mean_drift
     assert jnp.allclose(configuration.mean_credit, configuration.goal_residual * drift)
     assert jnp.allclose(configuration.raw_goal_credit, configuration.goal * drift)
+    assert jnp.allclose(
+        configuration.moment_credit,
+        configuration.gain * configuration.goal_moment * configuration.mean_jacobian,
+    )
     # The content carries the inherited draw, so the weight's derivative changes with the draw.
     names = model.parameter_names()
     jacobian = dict(zip(names, configuration.mean_jacobian.tolist(), strict=True))
@@ -127,8 +141,8 @@ def test_credit_scales_the_recorded_cotangent() -> None:
     assert jacobian["layers[0].weight"] == pytest.approx(100.0 * content / 101.0)
 
 
-def test_training_fits_only_the_first_stage_and_baselines() -> None:
-    """The loss trains the instrument map and both baselines and leaves the observation map."""
+def test_training_fits_only_the_first_stage_and_credit_maps() -> None:
+    """The loss trains the instrument map and the credit maps and leaves the observation map."""
     state = _state(CONTEXT_GAIN)
 
     def loss(model: InheritedCreditModel) -> JaxRealArray:
@@ -143,19 +157,25 @@ def test_training_fits_only_the_first_stage_and_baselines() -> None:
         gradient.instrument_map,
         gradient.goal_baseline_map,
         gradient.quadratic_cost_baseline_map,
+        gradient.goal_moment_map,
     ):
         assert jnp.any(fitted.layers[0].bias.value != 0)
 
 
 @pytest.mark.usefixtures("log")
-def test_each_baseline_fixes_one_more_condition() -> None:
-    """Raw-goal, constant-baseline, and substrate-baseline credit each fix one more condition.
+def test_each_credit_form_fixes_one_more_condition() -> None:
+    """Each credit form fixes one more condition, and only moment credit fixes them all.
 
-    The goal offset defeats raw-goal credit everywhere. A constant baseline removes it, but under
-    context gain the goal level the baseline misses varies with the gain, so it still fails. The
-    substrate baseline captures that level, so only the confounded gain, which depends on a level
-    the substrate cannot see, still defeats it. Observational credit opposes the causal gradient
-    throughout.
+    The goal responds to the child's value through its gain, so the causal gradient already
+    carries the gain once. The goal offset defeats raw-goal credit everywhere. A constant baseline
+    removes it, but under context gain the goal level the baseline misses varies with the gain, so
+    it still fails. Mean credit's substrate baseline captures that level, but mean credit pairs
+    the gain-scaled goal response with the gain again. That doubled gain tilts it wherever the
+    gain varies with the pullback: under context gain, and, together with the hidden goal level,
+    under confounded gain. Moment credit multiplies the pullback by the gated goal moment instead
+    of the goal, so no goal level reaches it, and the moment per unit of gain counts the gain
+    once. It follows the causal gradient in every condition. Observational credit opposes the
+    causal gradient throughout.
     """
     experiment = InheritedCreditExperiment(seeds=_SEEDS)
     (plotter,) = experiment.plotters
@@ -167,17 +187,18 @@ def test_each_baseline_fixes_one_more_condition() -> None:
             assert abs(score["first_stage_slope"] - 1.0) < _FIRST_STAGE
             assert abs(score["instrument_mean"]) < _INSTRUMENT_MEAN
             assert abs(score["baseline_slope"]) < _BASELINE_SLOPE
+            assert score["goal_moment"] > 0
             assert score["observational"]["inner_product"] < 0
             assert score["raw_goal"]["angle"] > _RAW_MISALIGNED
-    for condition in (UNIT_GAIN, CONTEXT_GAIN, EXOGENOUS_GAIN):
-        assert all(score["target"]["angle"] < _ALIGNED for score in scores[condition])
-    assert all(
-        score["target"]["angle"] > _CONFOUNDED_MISALIGNED for score in scores[CONFOUNDED_GAIN]
-    )
+    for seed_scores in scores.values():
+        assert all(score["moment"]["angle"] < _ALIGNED for score in seed_scores)
     for condition in (UNIT_GAIN, EXOGENOUS_GAIN):
-        assert all(score["constant_baseline"]["angle"] < _ALIGNED for score in scores[condition])
-    for condition in (CONTEXT_GAIN, CONFOUNDED_GAIN):
-        assert all(
-            score["constant_baseline"]["angle"] > _CONSTANT_MISALIGNED
-            for score in scores[condition]
-        )
+        for score in scores[condition]:
+            assert score["target"]["angle"] < _NOISY_ALIGNED
+            assert score["constant_baseline"]["angle"] < _NOISY_ALIGNED
+    for score in scores[CONTEXT_GAIN]:
+        assert score["target"]["angle"] > _DOUBLED_GAIN
+        assert score["constant_baseline"]["angle"] > _CONSTANT_MISALIGNED
+    for score in scores[CONFOUNDED_GAIN]:
+        assert score["target"]["angle"] > _CONFOUNDED_MISALIGNED
+        assert score["constant_baseline"]["angle"] > _CONFOUNDED_MISALIGNED

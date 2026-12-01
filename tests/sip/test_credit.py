@@ -20,19 +20,21 @@ _NONZERO_MEAN = 0.5
 
 
 def _baseline_projection(
-    substrate_dim: int, streams: Mapping[str, RngStream]
+    substrate_dim: int, streams: Mapping[str, RngStream], *, out_features: int = 1
 ) -> GaussianNeuralProjection:
     return GaussianNeuralProjection.create(
         in_features=substrate_dim,
-        out_features=1,
+        out_features=out_features,
         hidden_features=(),
         streams=streams,
     )
 
 
-def _credit(substrate_dim: int, streams: Mapping[str, RngStream]) -> Credit:
+def _credit(substrate_dim: int, streams: Mapping[str, RngStream], *, channels: int = 1) -> Credit:
     return Credit.create(
-        _baseline_projection(substrate_dim, streams), _baseline_projection(substrate_dim, streams)
+        _baseline_projection(substrate_dim, streams),
+        _baseline_projection(substrate_dim, streams),
+        _baseline_projection(substrate_dim, streams, out_features=channels),
     )
 
 
@@ -76,9 +78,9 @@ def _mean_output(projection: GaussianNeuralProjection, substrate: NormalNP) -> J
 def test_credit_starts_with_nothing_retained(streams: Mapping[str, RngStream]) -> None:
     credit = _credit(2, streams)
     lag_filter = credit.lag_filter.value
-    retained = eqx.nn.State(credit).get(credit.state_index)
-    assert jnp.allclose(lag_filter.value(retained.quadratic_cost), 0.0)
-    assert jnp.allclose(lag_filter.value(retained.emission_weight), 0.0)
+    retained = lag_filter.value(eqx.nn.State(credit).get(credit.state_index))
+    assert jnp.allclose(retained.weight, 0.0)
+    assert jnp.allclose(retained.quadratic_cost, 0.0)
     assert jnp.allclose(retained.predictor_substrate.negative_half_precision, jnp.zeros(2))
 
 
@@ -112,19 +114,20 @@ def test_emit_records_contributions(streams: Mapping[str, RngStream]) -> None:
         predictor=_predictor(1.25, 0.5),
     )
 
-    # Gain enters each contribution, the cost, and the shrinkage weight once.
-    assert jnp.allclose(emission.mean_contribution, gain * inst_precision * inst_mean)
+    # Gain enters the precision contribution, the cost, and the shrinkage weight once.
+    assert jnp.allclose(emission.retained.linear_experiment, inst_precision * inst_mean)
     assert jnp.allclose(emission.precision_contribution, -0.5 * gain * jnp.square(inst_mean))
     assert jnp.allclose(
-        emission.quadratic_cost, 0.5 * jnp.sum(raw_precision * gain * jnp.square(inst_mean))
+        emission.retained.quadratic_cost,
+        0.5 * jnp.sum(raw_precision * gain * jnp.square(inst_mean)),
     )
     assert jnp.allclose(emission.shrinkage_cotangent, -raw_mean * gain * raw_precision)
-    assert jnp.allclose(emission.predictor_substrate.mean(), 0.75)
+    assert jnp.allclose(emission.retained.predictor_substrate.mean(), 0.75)
 
 
 def test_residuals_use_the_previous_emission(streams: Mapping[str, RngStream]) -> None:
     """Both residuals use the substrate and cost of the emission one step before the goal."""
-    credit = _credit(1, streams)
+    credit = _credit(1, streams, channels=2)
     inst_mean = jnp.asarray([1.0, 2.0])
     raw_precision = jnp.asarray([3.0, 0.5])
     first_predictor = _predictor(0.7, 0.2)
@@ -200,18 +203,84 @@ def test_baseline_losses_train_only_their_baseline_maps(
 
 
 def test_first_goal_trains_nothing(streams: Mapping[str, RngStream]) -> None:
-    """A goal that follows no emission leaves both baseline maps untrained."""
+    """A goal that follows no emission leaves the baseline and goal moment maps untrained."""
     credit = _credit(1, streams)
     initial_state = eqx.nn.State(credit)
 
     def loss(circuit: Credit) -> JaxRealArray:
         emission = _emit(circuit, inst_mean=jnp.ones(1))
         _, outputs = circuit.credit(initial_state, emission, jnp.asarray(3.0))
-        return outputs.goal_baseline_loss + outputs.quadratic_cost_loss
+        return outputs.goal_baseline_loss + outputs.quadratic_cost_loss + outputs.goal_moment_loss
 
     value, gradient = eqx.filter_value_and_grad(loss)(credit)
     assert jnp.allclose(value, 0.0)
     assert all(jnp.allclose(leaf, 0.0) for leaf in tree.leaves(gradient))
+
+
+def test_moment_contribution_gates_the_estimated_moment_by_gain(
+    streams: Mapping[str, RngStream],
+) -> None:
+    """Moment credit is the gain times the moment estimated from this emission's substrate."""
+    credit = _credit(1, streams, channels=2)
+    predictor = _predictor(0.7, 0.2)
+    gain = jnp.asarray([0.5, 2.0])
+    emission = _emit(credit, inst_mean=jnp.asarray([1.0, -3.0]), gain=gain, predictor=predictor)
+    moment = credit.goal_moment_map.infer(predictor_substrate(predictor)).mean()
+    assert jnp.allclose(emission.moment_contribution, gain * moment)
+    # The instrument does not enter moment credit.
+    other = _emit(credit, inst_mean=jnp.asarray([4.0, 0.0]), gain=gain, predictor=predictor)
+    assert jnp.allclose(other.moment_contribution, emission.moment_contribution)
+
+
+def test_goal_moment_fit_predicts_the_experiment_times_the_residual(
+    streams: Mapping[str, RngStream],
+) -> None:
+    """The gated moment predicts each channel's linear experiment times the goal residual.
+
+    The experiment and the gain come from the emission that the goal follows, the experiment is
+    the instrument's mean times its precision, and the loss trains only the goal moment map.
+    """
+    credit = _credit(1, streams, channels=2)
+    inst_mean = jnp.asarray([1.0, -2.0])
+    inst_precision = jnp.asarray([0.5, 4.0])
+    gain = jnp.asarray([0.5, 2.0])
+    predictor = _predictor(0.7, 0.2)
+    first = _emit(
+        credit, inst_mean=inst_mean, inst_precision=inst_precision, gain=gain, predictor=predictor
+    )
+    later = _emit(credit, inst_mean=jnp.zeros(2), predictor=_predictor(-0.4, 0.3))
+    goal = jnp.asarray(4.0)
+
+    def outputs(circuit: Credit) -> CreditOutputs:
+        state, _ = circuit.credit(eqx.nn.State(circuit), first, jnp.asarray(0.0))
+        return circuit.credit(state, later, goal)[1]
+
+    substrate = predictor_substrate(predictor)
+    moment = credit.goal_moment_map.infer(substrate).mean()
+    residual = outputs(credit).baseline_goal_residual
+    target = inst_precision * inst_mean * residual
+    expected = 0.5 * jnp.sum(jnp.square(gain * moment - target))
+    assert jnp.allclose(outputs(credit).goal_moment_loss, expected)
+
+    gradient = eqx.filter_grad(lambda circuit: outputs(circuit).goal_moment_loss)(credit)
+    assert jnp.any(gradient.goal_moment_map.layers[-1].bias.value != 0)
+    for untrained in (gradient.goal_baseline_map, gradient.quadratic_cost_baseline_map):
+        assert all(jnp.allclose(leaf, 0.0) for leaf in tree.leaves(untrained))
+
+
+def test_zero_gain_teaches_the_goal_moment_map_nothing(streams: Mapping[str, RngStream]) -> None:
+    """A gated prediction is zero at zero gain, so that emission gives the map no gradient."""
+    credit = _credit(1, streams)
+    predictor = _predictor(0.7, 0.2)
+    first = _emit(credit, inst_mean=jnp.ones(1), gain=jnp.zeros(1), predictor=predictor)
+    later = _emit(credit, inst_mean=jnp.zeros(1), predictor=_predictor(-0.4, 0.3))
+
+    def loss(circuit: Credit) -> JaxRealArray:
+        state, _ = circuit.credit(eqx.nn.State(circuit), first, jnp.asarray(0.0))
+        return circuit.credit(state, later, jnp.asarray(4.0))[1].goal_moment_loss
+
+    gradient = eqx.filter_grad(loss)(credit)
+    assert all(jnp.allclose(leaf, 0.0) for leaf in tree.leaves(gradient.goal_moment_map))
 
 
 def test_quadratic_cost_applies_only_to_the_next_goal(streams: Mapping[str, RngStream]) -> None:
@@ -224,7 +293,7 @@ def test_quadratic_cost_applies_only_to_the_next_goal(streams: Mapping[str, RngS
         _emit(credit, inst_mean=jnp.asarray([2.0]), raw_precision=raw_precision),
         jnp.asarray(0.0),
     )
-    first_cost = lag_filter.value(state.get(credit.state_index).quadratic_cost)
+    first_cost = lag_filter.value(state.get(credit.state_index)).quadratic_cost
     assert jnp.allclose(first_cost, 6.0)
 
     # An emission with no displacement replaces the cost rather than adding to it.
@@ -233,7 +302,7 @@ def test_quadratic_cost_applies_only_to_the_next_goal(streams: Mapping[str, RngS
         _emit(credit, inst_mean=jnp.zeros(1), raw_precision=raw_precision),
         jnp.asarray(0.0),
     )
-    second_cost = lag_filter.value(state.get(credit.state_index).quadratic_cost)
+    second_cost = lag_filter.value(state.get(credit.state_index)).quadratic_cost
     assert jnp.allclose(second_cost, 0.0)
 
 
@@ -249,17 +318,17 @@ def _with_affine(
     )
 
 
-def _echo_emissions(emitter: Emitter, draws: JaxRealArray) -> tuple[CreditEmission, JaxRealArray]:
-    """Emit once per upstream draw that the feature echoes.
+def _echo_emissions(emitter: Emitter, draws: JaxRealArray) -> CreditEmission:
+    """Emit once per upstream draw that the feature echoes, and return each credit record.
 
     The feature's content, its parent's observation, and its parent's instrument all carry the
-    draw precisely. Return each emission's credit record and its recorded weight cotangent.
+    draw precisely.
     """
 
     def precise(value: JaxRealArray) -> NormalNP:
         return _message(value[jnp.newaxis], jnp.asarray([1e4]))
 
-    def recorded(draw: JaxRealArray) -> tuple[CreditEmission, JaxRealArray]:
+    def recorded(draw: JaxRealArray) -> CreditEmission:
         _, emission = emitter.emit(
             eqx.nn.State(emitter),
             jr.key(0),
@@ -267,7 +336,7 @@ def _echo_emissions(emitter: Emitter, draws: JaxRealArray) -> tuple[CreditEmissi
             predictor=InstrumentedMessage(precise(draw), precise(draw)),
             gain_observation=None,
         )
-        return emission.credit_emission, emission.mean_drift.layers[0].weight.value[0, 0]
+        return emission.credit_emission
 
     return jax.vmap(recorded)(draws)
 
@@ -285,36 +354,17 @@ def _credit_outputs(
     return jax.vmap(one)(emissions, goals)
 
 
-def _fit_goal_baseline(circuit: Credit, emissions: CreditEmission, goals: JaxRealArray) -> Credit:
-    """Descend the mean goal baseline loss along the baseline's bias.
-
-    With a constant substrate the baseline is its bias, so each step halves the gap between the
-    baseline and the mean goal.
-    """
-
-    def with_bias(bias: JaxRealArray) -> Credit:
-        return eqx.tree_at(lambda c: c.goal_baseline_map.layers[0].bias.value, circuit, bias)
-
-    def batch_loss(bias: JaxRealArray) -> JaxRealArray:
-        return jnp.mean(_credit_outputs(with_bias(bias), emissions, goals).goal_baseline_loss)
-
-    descend = jax.jit(lambda bias: bias - 0.5 * jax.grad(batch_loss)(bias))
-    bias = circuit.goal_baseline_map.layers[0].bias.value
-    for _ in range(60):
-        bias = descend(bias)
-    return with_bias(bias)
-
-
-def test_fitted_goal_baseline_removes_a_goal_offset_from_inherited_mean_credit(
+def test_goal_offset_moves_per_emission_credit_but_not_the_moment_targets(
     streams: Mapping[str, RngStream],
 ) -> None:
-    """A goal offset leaves mean credit unchanged once the goal baseline has absorbed it.
+    """An inherited draw lets a goal offset into per-emission credit but not into moment credit.
 
     A non-controllable feature echoes a standard normal upstream draw A, and its maps pass A
-    through, so its observation and inherited instrument are both A. The recorded weight cotangent
-    is then proportional to A², whose mean is positive, so pairing it with the raw goal turns a
-    constant offset into a weight update. The substrate is constant, so the fitted goal baseline
-    is the mean goal, and the residual no longer depends on the offset.
+    through, so its content, observation, and inherited instrument are all A. Per-emission mean
+    credit pairs the goal with the weight cotangent e A, where e is the linear experiment; the
+    draw changes that pullback, so its mean is positive and a constant offset moves the update.
+    The goal moment map's targets pair the goal with e alone, whose mean is near zero, so the
+    offset barely moves them, with no baseline needed.
     """
     emitter = Emitter.create(
         observation_map=_with_affine(_baseline_projection(1, streams), 1.0, 0.0),
@@ -323,20 +373,23 @@ def test_fitted_goal_baseline_removes_a_goal_offset_from_inherited_mean_credit(
         controllable=False,
     )
     draws = jr.normal(jr.key(3), (4096,))
-    emissions, weight_drifts = _echo_emissions(emitter, draws)
-    goals = 0.5 * draws  # The goal rises with the echoed draw.
+    emissions = _echo_emissions(emitter, draws)
+    experiment = emissions.retained.linear_experiment[:, 0]
+    weight_cotangent = experiment * draws  # The weight's derivative is the content, A.
+    goals = 0.5 * draws
 
-    def mean_credit(offset: float) -> tuple[JaxRealArray, JaxRealArray]:
-        """Return the fitted and raw-goal mean weight credit for the offset goals."""
-        offset_goals = goals + offset
-        circuit = _fit_goal_baseline(emitter.credit, emissions, offset_goals)
-        residuals = _credit_outputs(circuit, emissions, offset_goals).baseline_goal_residual
-        assert jnp.allclose(jnp.mean(residuals), 0.0, atol=1e-9)
-        return jnp.mean(residuals * weight_drifts), jnp.mean(offset_goals * weight_drifts)
+    def means(offset: float) -> tuple[JaxRealArray, JaxRealArray]:
+        """Return the mean per-emission weight credit and the mean moment target."""
+        residuals = _credit_outputs(emitter.credit, emissions, goals + offset)
+        residual = residuals.baseline_goal_residual
+        return jnp.mean(residual * weight_cotangent), jnp.mean(residual * experiment)
 
-    fitted, raw = mean_credit(0.0)
-    offset_fitted, offset_raw = mean_credit(5.0)
-    # The inherited draw changes the pullback, so the recorded weight cotangent has a positive mean.
-    assert jnp.mean(weight_drifts) > _NONZERO_MEAN
-    assert jnp.allclose(offset_fitted, fitted, atol=1e-6)
-    assert jnp.allclose(offset_raw - raw, 5.0 * jnp.mean(weight_drifts))
+    per_emission, moment_target = means(0.0)
+    offset_per_emission, offset_moment_target = means(5.0)
+    per_emission_shift = offset_per_emission - per_emission
+    moment_shift = offset_moment_target - moment_target
+    scale = jnp.mean(weight_cotangent)
+    assert scale > _NONZERO_MEAN * jnp.mean(jnp.square(experiment)) ** 0.5
+    assert jnp.allclose(per_emission_shift, 5.0 * scale)
+    # The offset's share of the moment target is the sample mean of e, a few percent of e A's.
+    assert jnp.abs(moment_shift) < 0.1 * jnp.abs(per_emission_shift)

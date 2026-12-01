@@ -30,12 +30,15 @@ def _emitter(
         in_features=instrument_dim, out_features=n, hidden_features=(), streams=streams
     )
 
-    def baseline_map() -> GaussianNeuralProjection:
+    def substrate_map(out_features: int) -> GaussianNeuralProjection:
         return GaussianNeuralProjection.create(
-            in_features=instrument_dim, out_features=1, hidden_features=(), streams=streams
+            in_features=instrument_dim,
+            out_features=out_features,
+            hidden_features=(),
+            streams=streams,
         )
 
-    credit = Credit.create(baseline_map(), baseline_map())
+    credit = Credit.create(substrate_map(1), substrate_map(1), substrate_map(n))
     return Emitter.create(
         observation_map=observation_map,
         instrument_map=instrument_map,
@@ -133,11 +136,11 @@ def test_non_controllable_passes_through(streams: Mapping[str, RngStream]) -> No
 
 
 def test_goal_credit_reaches_observation_map(streams: Mapping[str, RngStream]) -> None:
-    """A unit increase in the goal adds the previous emission's credit to the gradient.
+    """A unit increase in the goal adds the previous emission's precision credit to the gradient.
 
-    The baseline goal residual scales the mean trace and the quadratic goal residual scales the
-    precision trace. Both residuals rise with the goal at unit rate, and both traces hold the
-    previous emission's drifts. The emitter's other terms do not depend on the goal.
+    The quadratic goal residual scales the precision trace and rises with the goal at unit rate.
+    The mean trace records moment credit at unit scale, and the goal moment map's loss trains only
+    that map, so the emitter's other terms do not depend on the goal.
     """
     n = 2
     emitter = _emitter(n, content_dim=1, instrument_dim=n, controllable=False, streams=streams)
@@ -157,10 +160,9 @@ def test_goal_credit_reaches_observation_map(streams: Mapping[str, RngStream]) -
     state, _ = step(emitter, eqx.nn.State(emitter), jr.key(0), 0.0)
     lag_filter = emitter.credit.lag_filter.value
     traces = state.get(emitter.trace_index)
-    credit_trace = (
-        lag_filter.value(traces.mean).layers[0].weight.value
-        + lag_filter.value(traces.precision).layers[0].weight.value
-    )
+    # Moment credit applies the mean trace at unit scale, so only the precision trace scales with
+    # the goal.
+    credit_trace = lag_filter.value(traces.precision).layers[0].weight.value
 
     def weight_gradient(goal: float) -> jnp.ndarray:
         def loss_fn(em: Emitter) -> jnp.ndarray:

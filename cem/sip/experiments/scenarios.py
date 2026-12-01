@@ -351,8 +351,9 @@ class DirectCreditScenario(eqx.Module):
     """A goal whose confounded correlation with a controllable feature opposes its causal effect.
 
     The feature's observation content reveals a standard normal confounder U. The goal is
-    G = β x + λ U + η, where x is the feature's emitted value, so the causal derivative of the
-    expected goal with respect to x is β. With β > 0 and λ < 0, an emitter whose observation tracks
+    G = γ β x + λ U + η, where x is the feature's emitted value and γ its gain: the goal responds
+    to x through the gain, as children receive the gain-scaled observation. The causal derivative
+    of the goal with respect to x is γ β. With β > 0 and λ < 0, an emitter whose observation tracks
     U sees the goal fall as x rises, even though raising x raises the goal.
 
     The gain is g(U) + γ̃, where g(U) = base + κ tanh(U) and the gain instrument γ̃ is drawn uniformly
@@ -390,14 +391,21 @@ class DirectCreditScenario(eqx.Module):
     def goal(self, value: JaxRealArray, sample: DirectCreditSample) -> JaxRealArray:
         """Return the goal when the feature takes the given value."""
         return (
-            self.causal_effect * value
+            sample.gain * self.causal_effect * value
             + self.goal_confounding * sample.confounder
             + sample.goal_noise
         )
 
 
 class InheritedCreditSample(eqx.Module):
-    """One draw of the context, confounder, parent's noise, goal disturbance, and gain."""
+    """One draw of the context, confounder, parent's noise, goal disturbance, and gain.
+
+    The sample also carries the goal's coefficients, so the goal it defines can change between
+    training phases without changing the model. `causal_effect` is the goal's slope at this draw's
+    context and unit gain, `goal_curvature` its second derivative, and `goal_level` the terms that
+    the child's value leaves unchanged. The goal responds to the child's value through its gain,
+    as children receive the gain-scaled observation, so the value's terms scale with the gain.
+    """
 
     context: JaxRealArray  # scalar
     confounder: JaxRealArray  # scalar
@@ -405,6 +413,18 @@ class InheritedCreditSample(eqx.Module):
     goal_noise: JaxRealArray  # scalar
     gain_noise: JaxRealArray  # scalar
     gain: JaxRealArray  # scalar
+    causal_effect: JaxRealArray  # scalar
+    goal_curvature: JaxRealArray  # scalar
+    goal_level: JaxRealArray  # scalar
+
+    def goal(self, value: JaxRealArray) -> JaxRealArray:
+        """Return the goal when the child takes the given value."""
+        response = self.causal_effect * value + 0.5 * self.goal_curvature * value**2
+        return self.gain * response + self.goal_level
+
+    def goal_derivative(self, value: JaxRealArray) -> JaxRealArray:
+        """Return the goal's causal derivative with respect to the child's value at that value."""
+        return self.gain * (self.causal_effect + self.goal_curvature * value)
 
 
 class InheritedCreditScenario(eqx.Module):
@@ -413,11 +433,17 @@ class InheritedCreditScenario(eqx.Module):
     A root controllable parent observes a standard normal context C and injects standard normal
     noise ε, so it emits C + ε with instrument ε. A non-controllable child's observation content
     is the parent's value plus a standard normal confounder V, so the child's only experimental
-    variation is the parent's noise. The goal is G = β x + λ V + η + c, where x is the child's
-    emitted value and c is a constant offset, so the causal derivative of the expected goal with
-    respect to x is β. The child's substrate, the parent's value less its instrument, reveals C but
-    not V. With the default λ = -4, the regression slope of the goal on x is about -1/3: C and the
-    noise add variance to x, so a weaker confounder than in the direct test would not reverse it.
+    variation is the parent's noise. The goal is G = γ (β x + δ x² / 2) + λ V + η + c, where x is
+    the child's emitted value, γ its gain, and c a constant offset: the goal responds to x through
+    the gain, as children receive the gain-scaled observation. The causal derivative of the goal
+    with respect to x is γ (β + δ x). The child's substrate, the parent's value less its
+    instrument, reveals C but not V. With the default λ = -4, δ = 0, and unit gain, the regression
+    slope of the goal on x is about -1/3: C and the noise add variance to x, so a weaker
+    confounder than in the direct test would not reverse it.
+
+    Where the context is nonnegative, the slope can change to an upper causal effect, and the
+    parent's noise can shrink to an upper noise scale, so that the substrate's upper half sees
+    weaker experiments or none.
 
     The gain is base + κ tanh(D) + γ̃, where D is the confounder V or the context C, and the gain
     instrument γ̃ is drawn uniformly from [-w, w] independently of everything else. The defaults
@@ -425,9 +451,12 @@ class InheritedCreditScenario(eqx.Module):
     """
 
     causal_effect: float = eqx.field(static=True, default=1.0)  # β
+    upper_causal_effect: float | None = eqx.field(static=True, default=None)  # β where C ≥ 0
+    goal_curvature: float = eqx.field(static=True, default=0.0)  # δ
     goal_confounding: float = eqx.field(static=True, default=-4.0)  # λ
     goal_noise_scale: float = eqx.field(static=True, default=0.5)
     goal_offset: float = eqx.field(static=True, default=0.0)  # c
+    upper_noise_scale: float = eqx.field(static=True, default=1.0)  # parent's noise where C ≥ 0
     base_gain: float = eqx.field(static=True, default=1.0)
     gain_confounding: float = eqx.field(static=True, default=0.0)  # κ
     gain_noise_width: float = eqx.field(static=True, default=0.0)  # w
@@ -445,13 +474,21 @@ class InheritedCreditScenario(eqx.Module):
         driver = context if self.gain_reads_context else confounder
         width = self.gain_noise_width
         gain_noise = jr.uniform(gain_key, (), minval=-width, maxval=width)
+        upper = context >= 0.0
+        upper_effect = (
+            self.causal_effect if self.upper_causal_effect is None else self.upper_causal_effect
+        )
+        goal_noise = self.goal_noise_scale * jr.normal(goal_key, ())
         return InheritedCreditSample(
             context=context,
             confounder=confounder,
-            injected_noise=jr.normal(noise_key, ()),
-            goal_noise=self.goal_noise_scale * jr.normal(goal_key, ()),
+            injected_noise=jnp.where(upper, self.upper_noise_scale, 1.0) * jr.normal(noise_key, ()),
+            goal_noise=goal_noise,
             gain_noise=gain_noise,
             gain=self.base_gain + self.gain_confounding * jnp.tanh(driver) + gain_noise,
+            causal_effect=jnp.where(upper, upper_effect, self.causal_effect),
+            goal_curvature=jnp.asarray(self.goal_curvature),
+            goal_level=self.goal_confounding * confounder + goal_noise + self.goal_offset,
         )
 
     def samples(self, key: KeyArray, examples: int) -> InheritedCreditSample:
@@ -467,12 +504,3 @@ class InheritedCreditScenario(eqx.Module):
         nodes, weights = np.polynomial.hermite_e.hermegauss(64)
         weights /= weights.sum()
         return float(self.gain_confounding * (weights @ (nodes * np.tanh(nodes))) / self.base_gain)
-
-    def goal(self, value: JaxRealArray, sample: InheritedCreditSample) -> JaxRealArray:
-        """Return the goal when the child takes the given value."""
-        return (
-            self.causal_effect * value
-            + self.goal_confounding * sample.confounder
-            + sample.goal_noise
-            + self.goal_offset
-        )

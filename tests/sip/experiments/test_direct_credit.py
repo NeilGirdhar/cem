@@ -23,11 +23,12 @@ from cem.sip.experiments.emitter_credit import (
 from cem.sip.experiments.scenarios import DirectCreditScenario
 
 _SEEDS = 2
-# Both conditions' mean credit lies within about 1° of the gradient that it estimates.
+# Credit lies within about 1.5° of the gradient that it estimates.
 _ALIGNED = 4.0
-# Endogenous gain tilts mean credit about 13.5° from the unweighted causal gradient.
-_TILT = (8.0, 20.0)
-# Shrinkage credit is about as large as mean credit and points along the weight.
+# The goal responds through gain, and mean credit applies it again, so under endogenous gain mean
+# credit lies about 8° to 11° from the causal gradient.
+_DOUBLED_GAIN = (5.0, 20.0)
+# Shrinkage credit is about as large as moment credit and points along the weight.
 _SHRINKAGE_TILT = 30.0
 # The fitted goal baseline lies within this distance of the held-out mean goal.
 _BASELINE_FIT = 0.1
@@ -51,8 +52,11 @@ def test_confounded_correlation_opposes_the_causal_effect(condition: str) -> Non
     value = sample.confounder + noise
     goal = np.asarray(scenario.goal(value, sample))
     slope = np.cov(goal, np.asarray(value))[0, 1] / np.var(np.asarray(value), ddof=1)
+    # The goal responds to the value through the gain, so its slope is about the mean gain times
+    # the causal effect, less the confounder's 3/2.
     assert scenario.causal_effect > 0
-    assert slope == pytest.approx(-0.5, abs=0.03)
+    assert slope < 0
+    assert slope == pytest.approx(scenario.base_gain * scenario.causal_effect - 1.5, abs=0.03)
 
 
 def _model(*, baseline_bias: float = 0.0) -> DirectCreditModel:
@@ -122,7 +126,14 @@ def test_training_fits_only_the_credit_baselines() -> None:
 
 
 @pytest.mark.usefixtures("log")
-def test_mean_credit_follows_the_causal_gradient() -> None:
+def test_moment_credit_follows_the_causal_gradient() -> None:
+    """Moment credit follows the causal gradient; mean credit counts the gain twice.
+
+    The goal responds to the value through the gain. Mean credit pairs that response with the gain
+    again, so it follows the gain-weighted gradient, which differs from the causal gradient under
+    endogenous gain. The substrate is empty, so the moment map is a constant, and moment credit
+    follows the causal gradient whenever that constant is positive.
+    """
     experiment = DirectCreditExperiment(seeds=_SEEDS)
     (plotter,) = experiment.plotters
     series = plotter.plotted_series(experiment.runs({}))
@@ -132,9 +143,10 @@ def test_mean_credit_follows_the_causal_gradient() -> None:
             assert score["confounded_slope"] < 0
             assert score["causal"]["inner_product"] > 0
             assert score["gain_weighted"]["angle"] < _ALIGNED
+            assert score["moment"]["angle"] < _ALIGNED
             assert score["observational"]["inner_product"] < 0
             assert score["with_shrinkage"]["angle"] > _SHRINKAGE_TILT
             assert abs(score["goal_baseline"] - score["mean_goal"]) < _BASELINE_FIT
     assert all(score["causal"]["angle"] < _ALIGNED for score in scores[UNIT_GAIN])
-    low, high = _TILT
+    low, high = _DOUBLED_GAIN
     assert all(low < score["causal"]["angle"] < high for score in scores[ENDOGENOUS_GAIN])

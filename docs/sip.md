@@ -164,9 +164,11 @@ full configuration and writes chart JSON.
 4. **Causal mean.** Start with the linear, unit-gain case. Reconstruction alone should reach OLS;
    with purification it should reach the causal effect. Add a two-parents, two-instruments
    condition.
+
 5. **Causal variance.** Use a data-generating model whose interventional variance satisfies the
    circuit's second-moment restriction. The predicted variance should match the interventional
    variance.
+
 6. **Damping and variance purification.** Use the one-parent setup from experiments 4 and 5 to
    test what each witness mechanism contributes. Match initialization, batches, and training
    settings across the runs of each comparison.
@@ -182,6 +184,7 @@ full configuration and writes chart JSON.
      updates. Integral only should
      reach 1.5 but may keep oscillating. Proportional only acts as a finite quadratic penalty, so it
      should settle between OLS (0.61) and 1.5. Both should settle at 1.5.
+
    - **Variance purification.** In test 5, once the mean is causal, the best constant variance is
      already the interventional 4.26, so reconstruction recovers it without the variance witness.
      Fix the predicted mean at `1.5Y` in both runs, so only the variance update differs. Compare
@@ -197,6 +200,7 @@ full configuration and writes chart JSON.
      of `Y`.
 
 7. **Nonlinear effects.** Match a nonlinear structural function that the instruments identify.
+
 8. **Endogenous gain.** Test the full mismatch circuit under an additive gain that depends on the
    confounder. Gain keeps its existing roles: the observed gain `γ` weights learning, and both
    witnesses read the gain instrument `γ̃` alongside the parent instrument `Ỹ₁`. The prediction
@@ -227,22 +231,27 @@ full configuration and writes chart JSON.
    A controllable emitter's observation content reveals a standard normal confounder `U`. Measure
    credit at a fixed operating point, without training: the affine observation map has weight 1
    and bias 0, and the inherited instrument is a standard normal, so each emission injects
-   unit-variance noise. The goal is `G = x − 3U + η`, where `x` is the emitted value and `η` has
-   standard deviation 0.5. Its causal derivative in `x` is 1, but its regression slope on `x` is
-   −0.5. The goal credits only the example's emission, as the lag filter does when the goal
-   arrives at the next step.
+   unit-variance noise. The goal is `G = γx − 3U + η`, where `x` is the emitted value, `γ` its gain,
+   and `η` has standard deviation 0.5: the goal responds to `x` through the gain, as children
+   receive the gain-scaled observation. Its causal derivative in `x` is `γ`, but under unit gain
+   its regression slope on `x` is −0.5. The goal credits only the example's emission, as the lag
+   filter does when the goal arrives at the next step.
 
    Average over held-out emissions:
-   - mean credit, the goal times the emission's mean drift;
+   - moment credit, which the emitter applies: the gain times the fitted goal moment;
+   - per-emission mean credit, the goal residual times the emission's linear contribution,
+     pulled back;
    - shrinkage credit;
    - observational credit, which pairs the goal with the emitted value in place of the instrument.
 
-   Compare them with the causal gradient `β E[∂μ/∂θ]` and the gain-weighted causal gradient
-   `β E[γ ∂μ/∂θ]` over all the observation map's parameters. Unit gain should align mean credit
-   with the causal gradient. With the gain `0.5 + 0.2 tanh(U) + γ̃` of experiment 8, mean credit
-   should follow the gain-weighted gradient, which tilts toward contexts with high gain while
-   keeping a positive inner product with the causal gradient. Observational credit should
+   Compare them with the causal gradient `β E[γ ∂μ/∂θ]`, which carries the gain once, and the
+   gain-weighted gradient `β E[γ² ∂μ/∂θ]`, which counts it twice, over all the observation map's
+   parameters. Unit gain should align both forms of credit with the causal gradient. With the gain
+   `0.5 + 0.2 tanh(U) + γ̃` of experiment 8, moment credit should still follow the causal
+   gradient, while mean credit, which applies the gain again, should follow the gain-weighted
+   gradient and keep a positive inner product with the causal one. Observational credit should
    oppose the causal gradient.
+
 10. **Mean credit — inherited.** Same comparison at a non-controllable feature whose variation comes
     only from inherited instruments.
 
@@ -250,24 +259,47 @@ full configuration and writes chart JSON.
     so it emits `C + ε` with instrument `ε`. The child's content adds a hidden standard normal
     confounder `V`, and its affine observation map has weight 1, with a bias that centres the raw
     mean under gain weighting, where mean shrinkage would hold it. The child's substrate reveals `C`
-    but not `V`. The goal is `G = x − 4V + η + 2`, with regression slope −1/3 on `x`. Training fits
-    the child's first stage and both baselines; measurement holds them fixed.
+    but not `V`. The goal is `G = γx − 4V + η + 2`: it responds to the child's value through the
+    gain `γ`, as children receive the gain-scaled observation. Under unit gain its regression slope
+    on `x` is −1/3. Credit is compared with the causal gradient `E[γ ∂μ/∂θ]`, which carries the gain
+    once. Training fits the child's first stage and the credit maps; measurement holds them fixed.
 
     The inherited draw changes both the instrument and the weight's derivative, so three forms of
     credit scale the same recorded cotangent: the raw goal, the goal minus its mean, and the goal
     minus the fitted substrate baseline. Under four gains (unit; `0.5 + 0.2 tanh(V) + γ̃`;
     `0.5 + 0.2 tanh(C) + γ̃`; and `0.5 + γ̃` with `γ̃` uniform on `[−0.4, 0.4]`), each form fixes one
-    more condition. The offset defeats the raw goal everywhere. A constant baseline also fails when
-    the gain reads `C`, and the substrate baseline fails only when the gain reads the hidden `V`.
-    That failure motivates the goal slope map in the thesis TODO. Observational credit should
-    oppose the causal gradient throughout.
+    more condition, but none fixes them all. The offset defeats the raw goal everywhere. A constant
+    baseline also fails when the gain reads `C`. The substrate baseline removes that level, but
+    mean credit pairs the gain-scaled response with the gain again, so it fails when the gain reads
+    `C` and, with the hidden level too, when it reads `V`. Observational credit should oppose the
+    causal gradient throughout.
+
+    Moment credit is measured alongside. The goal moment map predicts, from the substrate, each
+    channel's linear goal moment per unit of gain; its prediction is gated by the emission's gain
+    and fitted to the linear experiment (instrument mean times precision) times the
+    substrate-baseline residual. Moment credit pulls back that gated prediction. No goal level
+    multiplies the pullback, and the moment per unit of gain counts the gain once, so moment credit
+    should follow the causal gradient under all four gains.
+
+    Experiment 10 has two commands:
+    - `sip-inherited-credit` runs the comparison above: per-emission mean credit, its
+      baseline variants, observational credit, and moment credit under the four gains.
+    - `sip-inherited-credit-limits` runs the same setup with unit gain where a learned map may fail,
+      comparing moment credit with per-emission mean credit. A curved goal `G'(x) = 1 + x/2` makes
+      the slope vary with the hidden part of the value; mean credit should follow the target
+      gradient while moment credit misses the slope's covariance with the pullback. A goal whose
+      slope flips to −1 for `C ≥ 0`, where the parent's noise shrinks to a tenth or to zero, tests
+      regions with weak or no experiments: both rules should make almost no update there.
+
 11. **Precision.** In a controlled Gaussian case, check presence against known pointwise curvature
     and against smoothed curvature at finite σ. More generally, compare presence with the circuit's
     constrained-regression optimum. Include contextual baselines, and a condition where the
     eligibility traces contain insufficient variation to distinguish coefficients.
+
 12. **Temporal credit through shared parameters.** One parameter is reused across time steps; the
     credit must sum its contributions correctly. Include the shared-parameter counterexample from
     the thesis todo as a condition the test must either pass or reveal.
+
 13. **Noise generation (emitter test).** The rule is instantaneous:
     `V_local = max(0, σ̃²_inh − μ̃²_inh)`. Check (i) the conditional local variance against this
     rule, (ii) that the same perturbation enters observation and instrument, and (iii) the squared

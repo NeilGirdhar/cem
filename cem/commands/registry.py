@@ -6,6 +6,7 @@ from cem.npn.experiments.supervised.missingness import supervised_missingness_ex
 from cem.sip.experiments.emitter_credit import (
     sip_direct_credit_experiment,
     sip_inherited_credit_experiment,
+    sip_inherited_credit_limits_experiment,
 )
 from cem.sip.experiments.instruments import (
     sip_exclusion_repair_experiment,
@@ -35,5 +36,6 @@ experiments: dict[str, Experiment] = {
         sip_endogenous_gain_experiment,
         sip_direct_credit_experiment,
         sip_inherited_credit_experiment,
+        sip_inherited_credit_limits_experiment,
     ]
 }

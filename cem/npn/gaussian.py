@@ -128,6 +128,11 @@ class GaussianNeuralProjection(eqx.Module):
         """The number of input components."""
         return self.input_pool.dummy_mean.value.shape[0]
 
+    @property
+    def out_features(self) -> int:
+        """The number of output components."""
+        return self.layers[-1].bias.value.shape[0]
+
     @classmethod
     def create(
         cls,

@@ -139,7 +139,7 @@ def test_sensation_credit_lowers_dissonance(streams: Mapping[str, RngStream]) ->
     """Higher dissonance pushes the observation map against the recorded experiments.
 
     Raising the reconstruction loss by one lowers the emitter's goal by one, so a descent step
-    moves the parameters opposite the mean and precision traces. The mismatch circuit holds the
+    moves the parameters opposite the precision trace. The mismatch circuit holds the
     observation fixed, so only credit depends on the reconstruction loss.
     """
     n = 2
@@ -150,10 +150,9 @@ def test_sensation_credit_lowers_dissonance(streams: Mapping[str, RngStream]) ->
     )
     lag_filter = feature.emitter.credit.lag_filter.value
     traces = state.get(feature.emitter.trace_index)
-    credit_trace = (
-        lag_filter.value(traces.mean).layers[0].weight.value
-        + lag_filter.value(traces.precision).layers[0].weight.value
-    )
+    # Moment credit applies the mean trace at unit scale, so only the precision trace scales with
+    # the goal.
+    credit_trace = lag_filter.value(traces.precision).layers[0].weight.value
 
     def weight_gradient(reconstruction: float) -> JaxRealArray:
         def loss_fn(model: SensationFeature) -> JaxRealArray:
@@ -178,8 +177,8 @@ def test_sip_feature_state_retains_its_emission(
     state = eqx.nn.State(feature)
     new_state, _ = feature.step(state, **_sip_inputs(n), streams=streams, inference=True)
     credit = feature.emitter.credit
-    retained = new_state.get(credit.state_index)
-    assert jnp.allclose(credit.lag_filter.value.value(retained.emission_weight), 1.0)
+    retained = credit.lag_filter.value.value(new_state.get(credit.state_index))
+    assert jnp.allclose(retained.weight, 1.0)
 
 
 def test_td_feature_observation_is_reward_passthrough(

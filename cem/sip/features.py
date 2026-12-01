@@ -74,7 +74,7 @@ class SIPFeature(eqx.Module):
         emitter = Emitter.create(
             observation_map=observation_map,
             instrument_map=instrument_map,
-            credit=_credit(sizes.predictor, streams),
+            credit=_credit(sizes.predictor, n, streams),
             controllable=controllable,
         )
         mismatch_circuit = Mismatch.create(
@@ -366,7 +366,7 @@ class ProspectFeature(eqx.Module):
         emitter = Emitter.create(
             observation_map=observation_map,
             instrument_map=instrument_map,
-            credit=_credit(predictor_features, streams),
+            credit=_credit(predictor_features, n, streams),
             controllable=False,
         )
         return cls(
@@ -491,12 +491,15 @@ class TDFeature(eqx.Module):
         )
 
 
-def _credit(substrate_features: int, streams: Mapping[str, RngStream]) -> Credit:
-    """Build a credit circuit whose two baselines read a substrate of the given width."""
+def _credit(substrate_features: int, channels: int, streams: Mapping[str, RngStream]) -> Credit:
+    """Build a credit circuit whose maps read a substrate of the given width.
 
-    def baseline_map() -> GaussianNeuralProjection:
+    Each baseline map emits one component, and the goal moment map emits one moment per channel.
+    """
+
+    def substrate_map(out_features: int) -> GaussianNeuralProjection:
         return GaussianNeuralProjection.create(
-            in_features=substrate_features, out_features=1, streams=streams
+            in_features=substrate_features, out_features=out_features, streams=streams
         )
 
-    return Credit.create(baseline_map(), baseline_map())
+    return Credit.create(substrate_map(1), substrate_map(1), substrate_map(channels))
