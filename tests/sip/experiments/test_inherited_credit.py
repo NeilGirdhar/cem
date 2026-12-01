@@ -156,7 +156,6 @@ def test_training_fits_only_the_first_stage_and_credit_maps() -> None:
     for fitted in (
         gradient.instrument_map,
         gradient.goal_baseline_map,
-        gradient.quadratic_cost_baseline_map,
         gradient.goal_moment_map,
     ):
         assert jnp.any(fitted.layers[0].bias.value != 0)

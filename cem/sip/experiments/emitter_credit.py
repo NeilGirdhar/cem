@@ -117,7 +117,7 @@ class _Measurement(eqx.Module):
     shrinkage_credit: JaxRealArray  # (p,)
     observational_credit: JaxRealArray  # (p,)
     mean_jacobian: JaxRealArray  # (p,)
-    credit_map_loss: JaxRealArray  # scalar, the losses of both baselines and the goal moment map
+    credit_map_loss: JaxRealArray  # scalar, the losses of the goal baseline and the goal moment map
     instrument_loss: JaxRealArray  # scalar
 
 
@@ -175,11 +175,7 @@ def _measure_credit(
         shrinkage_credit=pull_back_mean(emission.credit_emission.shrinkage_cotangent),
         observational_credit=goal_residual * pull_back_mean(gain * instrument.precision * value),
         mean_jacobian=pull_back_mean(jnp.ones(1)),
-        credit_map_loss=(
-            credit_outputs.goal_baseline_loss
-            + credit_outputs.quadratic_cost_loss
-            + credit_outputs.goal_moment_loss
-        ),
+        credit_map_loss=(credit_outputs.goal_baseline_loss + credit_outputs.goal_moment_loss),
         instrument_loss=emission.loss,
     )
 
@@ -206,13 +202,12 @@ class DirectCreditModel(Model):
     The model stores the emitter's maps and assembles the emitter for each example, then credits
     the goal to that example's emission alone, as the lag filter does when the goal arrives at the
     next step. Its loss holds the observation and instrument maps fixed, so training fits only the
-    credit maps: the goal and quadratic cost baselines and the goal moment map.
+    credit maps: the goal baseline and the goal moment map.
     """
 
     observation_map: GaussianNeuralProjection
     instrument_map: GaussianNeuralProjection
     goal_baseline_map: GaussianNeuralProjection
-    quadratic_cost_baseline_map: GaussianNeuralProjection
     goal_moment_map: GaussianNeuralProjection
     scenario: DirectCreditScenario = eqx.field(static=True)
 
@@ -224,23 +219,22 @@ class DirectCreditModel(Model):
         observation_weight: float,
         streams: Mapping[str, RngStream],
     ) -> Self:
-        def projection() -> GaussianNeuralProjection:
-            return GaussianNeuralProjection.create(in_features=1, out_features=1, streams=streams)
+        def projection(out_features: int = 1) -> GaussianNeuralProjection:
+            return GaussianNeuralProjection.create(
+                in_features=1, out_features=out_features, streams=streams
+            )
 
         return cls(
             observation_map=_with_output_weight(projection(), observation_weight),
             instrument_map=_with_output_weight(projection(), 0.0),
             goal_baseline_map=projection(),
-            quadratic_cost_baseline_map=projection(),
-            goal_moment_map=projection(),
+            goal_moment_map=projection(out_features=2),
             scenario=scenario,
         )
 
     def emitter(self) -> Emitter:
         """Assemble a controllable emitter from the maps, with empty traces."""
-        credit = Credit.create(
-            self.goal_baseline_map, self.quadratic_cost_baseline_map, self.goal_moment_map
-        )
+        credit = Credit.create(self.goal_baseline_map, self.goal_moment_map)
         return Emitter.create(
             observation_map=self.observation_map,
             instrument_map=self.instrument_map,
@@ -569,13 +563,14 @@ class InheritedCreditModel(Model):
     observation_map: GaussianNeuralProjection
     instrument_map: GaussianNeuralProjection
     goal_baseline_map: GaussianNeuralProjection
-    quadratic_cost_baseline_map: GaussianNeuralProjection
     goal_moment_map: GaussianNeuralProjection
 
     @classmethod
     def create(cls, scenario: InheritedCreditScenario, *, streams: Mapping[str, RngStream]) -> Self:
-        def projection() -> GaussianNeuralProjection:
-            return GaussianNeuralProjection.create(in_features=1, out_features=1, streams=streams)
+        def projection(out_features: int = 1) -> GaussianNeuralProjection:
+            return GaussianNeuralProjection.create(
+                in_features=1, out_features=out_features, streams=streams
+            )
 
         observation_map = _with_output_weight(projection(), 1.0)
         centre = NormalPP(
@@ -593,15 +588,12 @@ class InheritedCreditModel(Model):
             observation_map=observation_map,
             instrument_map=projection(),
             goal_baseline_map=projection(),
-            quadratic_cost_baseline_map=projection(),
-            goal_moment_map=projection(),
+            goal_moment_map=projection(out_features=2),
         )
 
     def emitter(self) -> Emitter:
         """Assemble a non-controllable emitter from the maps, with empty traces."""
-        credit = Credit.create(
-            self.goal_baseline_map, self.quadratic_cost_baseline_map, self.goal_moment_map
-        )
+        credit = Credit.create(self.goal_baseline_map, self.goal_moment_map)
         return Emitter.create(
             observation_map=self.observation_map,
             instrument_map=self.instrument_map,

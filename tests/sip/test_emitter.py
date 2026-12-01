@@ -38,7 +38,7 @@ def _emitter(
             streams=streams,
         )
 
-    credit = Credit.create(substrate_map(1), substrate_map(1), substrate_map(n))
+    credit = Credit.create(substrate_map(1), substrate_map(2 * n))
     return Emitter.create(
         observation_map=observation_map,
         instrument_map=instrument_map,
@@ -136,11 +136,11 @@ def test_non_controllable_passes_through(streams: Mapping[str, RngStream]) -> No
 
 
 def test_goal_credit_reaches_observation_map(streams: Mapping[str, RngStream]) -> None:
-    """A unit increase in the goal adds the previous emission's precision credit to the gradient.
+    """The previous emission's credit reaches the observation map, and the goal the moment map.
 
-    The quadratic goal residual scales the precision trace and rises with the goal at unit rate.
-    The mean trace records moment credit at unit scale, and the goal moment map's loss trains only
-    that map, so the emitter's other terms do not depend on the goal.
+    The mean, precision, and shrinkage traces apply at unit scale, so the observation map's
+    gradient is their sum and does not depend on the goal. The goal trains the goal baseline and
+    goal moment map, which shape later credit.
     """
     n = 2
     emitter = _emitter(n, content_dim=1, instrument_dim=n, controllable=False, streams=streams)
@@ -160,20 +160,24 @@ def test_goal_credit_reaches_observation_map(streams: Mapping[str, RngStream]) -
     state, _ = step(emitter, eqx.nn.State(emitter), jr.key(0), 0.0)
     lag_filter = emitter.credit.lag_filter.value
     traces = state.get(emitter.trace_index)
-    # Moment credit applies the mean trace at unit scale, so only the precision trace scales with
-    # the goal.
-    credit_trace = lag_filter.value(traces.precision).layers[0].weight.value
+    credit_trace = sum(
+        lag_filter.value(trace).layers[0].weight.value
+        for trace in (traces.mean, traces.precision, traces.shrinkage)
+    )
 
-    def weight_gradient(goal: float) -> jnp.ndarray:
+    def gradients(goal: float) -> Emitter:
         def loss_fn(em: Emitter) -> jnp.ndarray:
             _, outputs = step(em, _clone(state), jr.key(1), goal)
             return outputs.loss
 
-        grads = eqx.filter_grad(loss_fn)(emitter)
-        return grads.observation_map.layers[0].weight.value
+        return eqx.filter_grad(loss_fn)(emitter)
 
+    low, high = gradients(0.0), gradients(1.0)
     assert jnp.any(jnp.abs(credit_trace) > 0)
-    assert jnp.allclose(weight_gradient(1.0) - weight_gradient(0.0), -credit_trace)
+    assert jnp.allclose(low.observation_map.layers[0].weight.value, -credit_trace)
+    assert jnp.allclose(high.observation_map.layers[0].weight.value, -credit_trace)
+    low_moment, high_moment = (g.credit.goal_moment_map.layers[0].bias.value for g in (low, high))
+    assert not jnp.allclose(low_moment, high_moment)
 
 
 def test_goal_does_not_credit_its_own_step(streams: Mapping[str, RngStream]) -> None:

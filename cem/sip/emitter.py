@@ -179,13 +179,12 @@ class Emitter(eqx.Module):
     ) -> tuple[eqx.nn.State, CreditOutputs, JaxRealArray]:
         """Credit the arriving goal to the retained emission, then retain this emission.
 
-        The quadratic goal residual scales the precision trace, and the mean and shrinkage traces
-        apply at unit scale: the mean trace records moment credit, which the arriving goal reaches
-        only through the goal moment map. The traces are read before
-        this emission's drifts enter them, so every training signal for an emission arrives with
-        the goal that follows it, and none arrives for an emission whose goal never does. Return
-        the new state, the credit outputs, and the loss, which includes the losses that train the
-        goal and quadratic cost baselines and the goal moment map.
+        All three traces apply at unit scale: the mean and precision traces record moment and
+        precision credit, which the arriving goal reaches only through the goal moment map. The
+        traces are read before this emission's drifts enter them, so every training signal for an
+        emission arrives with the goal that follows it, and none arrives for an emission whose goal
+        never does. Return the new state, the credit outputs, and the loss, which includes the
+        losses that train the goal baseline and the goal moment map.
         """
         lag_filter = self.credit.lag_filter.value
         traces = state.get(self.trace_index)
@@ -193,13 +192,12 @@ class Emitter(eqx.Module):
         loss = (
             self.observation_projection.get_loss(lag_filter.value(traces.mean), jnp.asarray(1.0))
             + self.observation_projection.get_loss(
-                lag_filter.value(traces.precision), credit_outputs.quadratic_goal_residual
+                lag_filter.value(traces.precision), jnp.asarray(1.0)
             )
             + self.observation_projection.get_loss(
                 lag_filter.value(traces.shrinkage), jnp.asarray(1.0)
             )
             + credit_outputs.goal_baseline_loss
-            + credit_outputs.quadratic_cost_loss
             + credit_outputs.goal_moment_loss
         )
         new_state = new_state.set(

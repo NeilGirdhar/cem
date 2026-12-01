@@ -494,7 +494,8 @@ class TDFeature(eqx.Module):
 def _credit(substrate_features: int, channels: int, streams: Mapping[str, RngStream]) -> Credit:
     """Build a credit circuit whose maps read a substrate of the given width.
 
-    Each baseline map emits one component, and the goal moment map emits one moment per channel.
+    The goal baseline map emits one component, and the goal moment map emits a linear and a
+    quadratic moment per channel.
     """
 
     def substrate_map(out_features: int) -> GaussianNeuralProjection:
@@ -502,4 +503,4 @@ def _credit(substrate_features: int, channels: int, streams: Mapping[str, RngStr
             in_features=substrate_features, out_features=out_features, streams=streams
         )
 
-    return Credit.create(substrate_map(1), substrate_map(1), substrate_map(channels))
+    return Credit.create(substrate_map(1), substrate_map(2 * channels))

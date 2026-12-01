@@ -135,12 +135,14 @@ def test_sip_feature_loss_sums_emitter_and_mismatch(
     assert jnp.allclose(outputs.loss, emitter_outputs.loss + mismatch_outputs.loss)
 
 
-def test_sensation_credit_lowers_dissonance(streams: Mapping[str, RngStream]) -> None:
-    """Higher dissonance pushes the observation map against the recorded experiments.
+def test_sensation_dissonance_trains_the_goal_moment_map(
+    streams: Mapping[str, RngStream],
+) -> None:
+    """Dissonance reaches the observation map only through the goal moment map.
 
-    Raising the reconstruction loss by one lowers the emitter's goal by one, so a descent step
-    moves the parameters opposite the precision trace. The mismatch circuit holds the
-    observation fixed, so only credit depends on the reconstruction loss.
+    Raising the reconstruction loss by one lowers the emitter's goal by one. The recorded credit
+    applies at unit scale, so the observation map's gradient does not change; the goal moment
+    map's does, and it shapes later credit. The mismatch circuit holds the observation fixed.
     """
     n = 2
     feature = _sip_feature(n, streams, controllable=False)
@@ -150,22 +152,30 @@ def test_sensation_credit_lowers_dissonance(streams: Mapping[str, RngStream]) ->
     )
     lag_filter = feature.emitter.credit.lag_filter.value
     traces = state.get(feature.emitter.trace_index)
-    # Moment credit applies the mean trace at unit scale, so only the precision trace scales with
-    # the goal.
-    credit_trace = lag_filter.value(traces.precision).layers[0].weight.value
+    credit_trace = sum(
+        lag_filter.value(trace).layers[0].weight.value
+        for trace in (traces.mean, traces.precision, traces.shrinkage)
+    )
 
-    def weight_gradient(reconstruction: float) -> JaxRealArray:
+    def gradients(reconstruction: float) -> SensationFeature:
         def loss_fn(model: SensationFeature) -> JaxRealArray:
             inputs = _sip_inputs(n)
             inputs["reconstruction"] = jnp.asarray(reconstruction)
             _, outputs = model.step(_clone(state), **inputs, streams=streams, inference=True)
             return outputs.loss
 
-        grads = eqx.filter_grad(loss_fn)(feature)
-        return grads.emitter.observation_map.layers[0].weight.value
+        return eqx.filter_grad(loss_fn)(feature)
 
+    low, high = gradients(0.0), gradients(1.0)
     assert jnp.any(jnp.abs(credit_trace) > 0)
-    assert jnp.allclose(weight_gradient(1.0) - weight_gradient(0.0), credit_trace)
+    low_weight, high_weight = (
+        g.emitter.observation_map.layers[0].weight.value for g in (low, high)
+    )
+    assert jnp.allclose(low_weight, high_weight)
+    low_moment, high_moment = (
+        g.emitter.credit.goal_moment_map.layers[0].bias.value for g in (low, high)
+    )
+    assert not jnp.allclose(low_moment, high_moment)
 
 
 def test_sip_feature_state_retains_its_emission(

@@ -108,8 +108,8 @@ def test_mean_credit_is_the_goal_residual_times_the_instrument_pullback() -> Non
     assert jacobian["layers[0].bias_raw_variance"] == 0.0
 
 
-def test_training_fits_only_the_credit_baselines() -> None:
-    """The model's loss trains the goal and cost baselines and leaves the operating point fixed."""
+def test_training_fits_only_the_credit_maps() -> None:
+    """The model's loss trains the goal baseline and moment map, not the operating point."""
     state = _state()
 
     def loss(model: DirectCreditModel) -> JaxRealArray:
@@ -121,7 +121,7 @@ def test_training_fits_only_the_credit_baselines() -> None:
     gradient = eqx.filter_grad(loss)(_model(baseline_bias=0.7))
     for fixed in (gradient.observation_map, gradient.instrument_map):
         assert all(jnp.allclose(leaf, 0.0) for leaf in tree.leaves(fixed))
-    for fitted in (gradient.goal_baseline_map, gradient.quadratic_cost_baseline_map):
+    for fitted in (gradient.goal_baseline_map, gradient.goal_moment_map):
         assert jnp.any(fitted.layers[0].bias.value != 0)
 
 
