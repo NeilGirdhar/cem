@@ -31,7 +31,7 @@ from cem.framework.solution import (
 )
 from cem.framework.solver import Solver, float_field, int_field
 from cem.npn.gaussian import GaussianNeuralProjection
-from cem.sip.credit import Credit
+from cem.sip.credit import PRECISION_SHRINKAGE, PRIOR_PRECISION, Credit
 from cem.sip.emitter import Emitter, ObservationCoordinates
 from cem.sip.messages import InstrumentedMessage
 
@@ -57,7 +57,10 @@ class DirectCreditConfiguration(NodeConfiguration):
     the pulled-back gain times the goal moment, which the emitter records. The shrinkage credit is
     the update that mean shrinkage contributes. The observational credit pairs the same residual
     with the emitted value in place of the instrument. The Jacobian is the derivative of the raw
-    mean with respect to the parameters.
+    mean with respect to the parameters. The instrument is the noised instrument's mean before
+    gain, and the substrate is the predictor substrate's mean, zero when the substrate is empty.
+    The quadratic moment is the goal moment map's quadratic moment per unit of gain, and the
+    quadratic experiment is the squared instrument mean less the expected total variance.
     """
 
     gain: JaxRealArray  # scalar
@@ -69,6 +72,10 @@ class DirectCreditConfiguration(NodeConfiguration):
     shrinkage_credit: JaxRealArray  # (p,)
     observational_credit: JaxRealArray  # (p,)
     mean_jacobian: JaxRealArray  # (p,)
+    instrument: JaxRealArray  # scalar
+    substrate: JaxRealArray  # scalar
+    quadratic_moment: JaxRealArray  # scalar
+    quadratic_experiment: JaxRealArray  # scalar
 
 
 def _flatten(parameters: eqx.Module) -> JaxRealArray:
@@ -90,8 +97,9 @@ class _Measurement(eqx.Module):
 
     The goal residual is the goal minus the fitted goal baseline. The instrument is the noised
     instrument's mean before gain, and the substrate is the predictor substrate's mean. The goal
-    moment is the goal moment map's estimate from that substrate, per unit of gain. Each vector
-    flattens the observation map's trainable parameters in leaf order:
+    moment and the quadratic moment are the goal moment map's estimates from that substrate, per
+    unit of gain, and the quadratic experiment is the squared instrument mean less the expected
+    total variance. Each vector flattens the observation map's trainable parameters in leaf order:
     - mean credit is the goal residual times the per-emission mean drift, the rule that moment
       credit replaced;
     - moment credit is the pulled-back gain times the goal moment, which the emitter records;
@@ -110,6 +118,8 @@ class _Measurement(eqx.Module):
     instrument: JaxRealArray  # scalar
     substrate: JaxRealArray  # scalar
     goal_moment: JaxRealArray  # scalar
+    quadratic_moment: JaxRealArray  # scalar
+    quadratic_experiment: JaxRealArray  # scalar
     mean_credit: JaxRealArray  # (p,)
     moment_credit: JaxRealArray  # (p,)
     mean_drift: JaxRealArray  # (p,)
@@ -167,7 +177,9 @@ def _measure_credit(
         goal_residual=goal_residual,
         instrument=instrument.mean[0],
         substrate=substrate.mean()[0],
-        goal_moment=emitter.credit.goal_moment_map.infer(substrate).mean()[0],
+        goal_moment=emitter.credit.goal_moments(substrate)[0][0],
+        quadratic_moment=emitter.credit.goal_moments(substrate)[1][0],
+        quadratic_experiment=emission.credit_emission.retained.quadratic_experiment[0],
         mean_credit=goal_residual * mean_drift,
         moment_credit=_flatten(emission.mean_drift),
         mean_drift=mean_drift,
@@ -207,6 +219,7 @@ class DirectCreditModel(Model):
 
     observation_map: GaussianNeuralProjection
     instrument_map: GaussianNeuralProjection
+    desired_variance_map: GaussianNeuralProjection
     goal_baseline_map: GaussianNeuralProjection
     goal_moment_map: GaussianNeuralProjection
     scenario: DirectCreditScenario = eqx.field(static=True)
@@ -227,8 +240,9 @@ class DirectCreditModel(Model):
         return cls(
             observation_map=_with_output_weight(projection(), observation_weight),
             instrument_map=_with_output_weight(projection(), 0.0),
+            desired_variance_map=_with_output_weight(projection(), 0.0),
             goal_baseline_map=projection(),
-            goal_moment_map=projection(out_features=2),
+            goal_moment_map=projection(out_features=3),
             scenario=scenario,
         )
 
@@ -238,6 +252,7 @@ class DirectCreditModel(Model):
         return Emitter.create(
             observation_map=self.observation_map,
             instrument_map=self.instrument_map,
+            desired_variance_map=self.desired_variance_map,
             credit=credit,
             controllable=True,
         )
@@ -275,6 +290,10 @@ class DirectCreditModel(Model):
             shrinkage_credit=measurement.shrinkage_credit,
             observational_credit=measurement.observational_credit,
             mean_jacobian=measurement.mean_jacobian,
+            instrument=measurement.instrument,
+            substrate=jnp.zeros(()),
+            quadratic_moment=measurement.quadratic_moment,
+            quadratic_experiment=measurement.quadratic_experiment,
         )
         return ModelResult(
             loss=measurement.credit_map_loss,
@@ -539,12 +558,9 @@ class InheritedCreditConfiguration(DirectCreditConfiguration):
     derivative with respect to the emitted value, at that value.
     """
 
-    instrument: JaxRealArray  # scalar
-    substrate: JaxRealArray  # scalar
     mean_drift: JaxRealArray  # (p,)
     raw_goal_credit: JaxRealArray  # (p,)
     goal_moment: JaxRealArray  # scalar
-    moment_credit: JaxRealArray  # (p,)
     goal_derivative: JaxRealArray  # scalar
 
 
@@ -562,6 +578,7 @@ class InheritedCreditModel(Model):
 
     observation_map: GaussianNeuralProjection
     instrument_map: GaussianNeuralProjection
+    desired_variance_map: GaussianNeuralProjection
     goal_baseline_map: GaussianNeuralProjection
     goal_moment_map: GaussianNeuralProjection
 
@@ -587,8 +604,9 @@ class InheritedCreditModel(Model):
         return cls(
             observation_map=observation_map,
             instrument_map=projection(),
+            desired_variance_map=projection(),
             goal_baseline_map=projection(),
-            goal_moment_map=projection(out_features=2),
+            goal_moment_map=projection(out_features=3),
         )
 
     def emitter(self) -> Emitter:
@@ -597,6 +615,7 @@ class InheritedCreditModel(Model):
         return Emitter.create(
             observation_map=self.observation_map,
             instrument_map=self.instrument_map,
+            desired_variance_map=self.desired_variance_map,
             credit=credit,
             controllable=False,
         )
@@ -638,6 +657,8 @@ class InheritedCreditModel(Model):
             raw_goal_credit=measurement.raw_goal_credit,
             goal_moment=measurement.goal_moment,
             moment_credit=measurement.moment_credit,
+            quadratic_moment=measurement.quadratic_moment,
+            quadratic_experiment=measurement.quadratic_experiment,
             goal_derivative=observation.sample.goal_derivative(measurement.value),
         )
         return ModelResult(
@@ -1021,3 +1042,223 @@ class InheritedCreditLimitsExperiment(SeededExperiment):
 
 
 sip_inherited_credit_limits_experiment = InheritedCreditLimitsExperiment()
+
+
+class PrecisionCreditTelemetry(Telemetry):
+    """Record every held-out emission's configuration, from either credit setup."""
+
+    @override
+    def inference_snapshot(
+        self,
+        inference: Inference,
+        inference_result: InferenceResult,
+        snapshots: Mapping[Telemetry, Any],
+    ) -> DirectCreditConfiguration:
+        configuration = inference_result.model_configuration[_FEATURE_NODE]
+        assert isinstance(configuration, DirectCreditConfiguration)
+        return configuration
+
+
+def _precision_fixed_point(numerator: np.ndarray, denominator: np.ndarray) -> float:
+    """Return where the affine update E[-(numerator + κ denominator) / 2] vanishes, floored at zero.
+
+    Precision is positive, so an update that is negative for every positive precision drives it to
+    zero.
+    """
+    return max(0.0, float(-numerator.mean() / denominator.mean()))
+
+
+@dataclass(frozen=True)
+class PrecisionCreditScores:
+    """One run's precision fixed points and the diagnostics of the quadratic goal moment.
+
+    Precision credit's expected cotangent on the raw precision κ is E[-γ (q + κ c² / 2) / 2], where
+    q is the fitted quadratic goal moment per unit of gain and c the quadratic experiment, and
+    precision shrinkage adds E[-ρ γ (κ - κ₀)]. Their sum is affine in κ, and its zero, floored at
+    zero, is the precision that the circuit settles at: a weighted average of the fitted curvature
+    and the prior κ₀. The
+    per-emission rule that it replaced scales the quadratic contribution γ ι² by the quadratic goal
+    residual, the goal residual plus the centred cost κ γ ι² / 2; its fixed point uses the cost's
+    mean given the substrate, fitted here by a cubic regression on the substrate.
+
+    The lower and upper fixed points restrict moment credit to emissions whose substrate is
+    negative or nonnegative. The miscentring is the mean quadratic experiment, and the shrinkage
+    is Var(c) / E[c²], the factor by which miscentring scales the fixed point. The predicted
+    moment is -k Var(c) / 2 for the goal's curvature k. The first-stage slope regresses the
+    emitted value on the instrument.
+    """
+
+    curvature: float
+    fixed_point: float
+    per_emission_fixed_point: float
+    lower_fixed_point: float
+    upper_fixed_point: float
+    miscentring: float
+    shrinkage: float
+    quadratic_moment: float
+    predicted_quadratic_moment: float
+    first_stage_slope: float
+
+
+def score_precision_credit_run(run: Run, curvature: float) -> PrecisionCreditScores:
+    samples = run.inference_results.telemetries[PrecisionCreditTelemetry()]
+    assert isinstance(samples, DirectCreditConfiguration)
+
+    def scalars(values: JaxRealArray) -> np.ndarray:
+        return np.asarray(values).ravel()
+
+    gain, value = scalars(samples.gain), scalars(samples.value)
+    instrument, residual = scalars(samples.instrument), scalars(samples.goal_residual)
+    moment, experiment = scalars(samples.quadratic_moment), scalars(samples.quadratic_experiment)
+    substrate = scalars(samples.substrate)
+    upper = substrate >= 0.0
+    # Precision credit plus precision shrinkage is affine in κ: -(numerator + κ denominator) / 2.
+    numerator = gain * moment - 2.0 * PRECISION_SHRINKAGE * PRIOR_PRECISION * gain
+    denominator = 0.5 * gain * np.square(experiment) + 2.0 * PRECISION_SHRINKAGE * gain
+    contribution = gain * np.square(instrument)
+    features = np.vander(substrate, 4)
+    coefficients, *_ = np.linalg.lstsq(features, contribution, rcond=None)
+    centred_contribution = contribution - features @ coefficients
+    variance = float(np.var(experiment))
+    second_moment = float(np.mean(np.square(experiment)))
+    return PrecisionCreditScores(
+        curvature=curvature,
+        fixed_point=_precision_fixed_point(numerator, denominator),
+        per_emission_fixed_point=_precision_fixed_point(
+            contribution * residual, 0.5 * contribution * centred_contribution
+        ),
+        lower_fixed_point=_precision_fixed_point(numerator[~upper], denominator[~upper])
+        if np.any(~upper)
+        else math.nan,
+        upper_fixed_point=_precision_fixed_point(numerator[upper], denominator[upper])
+        if np.any(upper)
+        else math.nan,
+        miscentring=float(np.mean(experiment)),
+        shrinkage=variance / second_moment if second_moment > 0.0 else math.nan,
+        quadratic_moment=float(np.mean(moment)),
+        predicted_quadratic_moment=-0.5 * curvature * variance,
+        first_stage_slope=_slope(value, instrument),
+    )
+
+
+class PrecisionCreditPlotter(Plotter):
+    """Compare each condition's precision fixed points with the goal's curvature.
+
+    The bars show the fixed points of precision credit and of the per-emission rule. The seed
+    scores record every precision score.
+    """
+
+    _: KW_ONLY
+    curvatures: Mapping[str, float] = field(static=True)
+
+    @override
+    def telemetries(self) -> Telemetries:
+        return Telemetries((PrecisionCreditTelemetry(),))
+
+    @override
+    def plotted_series(self, runs: Sequence[Run]) -> PlottedSeries:
+        scores = {
+            condition: [
+                score_precision_credit_run(run, curvature) for run in seed_runs(runs, condition)
+            ]
+            for condition, curvature in self.curvatures.items()
+        }
+
+        charted = list(scores)
+
+        def values(attribute: str) -> list[list[float]]:
+            return [
+                [getattr(score, attribute) for score in scores[condition]] for condition in charted
+            ]
+
+        return bar_chart(
+            charted,
+            {
+                "precision": ("Precision credit", values("fixed_point")),
+                "per emission": (
+                    "Per-emission precision credit",
+                    values("per_emission_fixed_point"),
+                ),
+                "curvature": ("Goal curvature", values("curvature")),
+            },
+        ) | {
+            "seed scores": {
+                condition: [asdict(score) for score in seed_scores]
+                for condition, seed_scores in scores.items()
+            }
+        }
+
+
+CURVATURE = "Curvature 1"
+SHALLOW_CURVATURE = "Curvature 0.25"
+UPWARD_CURVATURE = "Upward curvature"
+VARYING_GAIN = "Varying gain"
+CONFOUNDED_CURVATURE = "Confounded gain"
+CONFOUNDED_UPWARD = "Confounded gain, upward"
+INHERITED_CURVATURE = "Inherited"
+UNEXPERIMENTED_CURVATURE = "Unexperimented region"
+_CONFOUNDED_GAIN = {"base_gain": 0.5, "gain_confounding": 0.2, "gain_noise_width": 0.2}
+PRECISION_CREDIT_SCENARIOS: Mapping[str, DirectCreditScenario | InheritedCreditScenario] = {
+    CURVATURE: DirectCreditScenario(goal_curvature=-1.0),
+    SHALLOW_CURVATURE: DirectCreditScenario(goal_curvature=-0.25),
+    UPWARD_CURVATURE: DirectCreditScenario(goal_curvature=0.5),
+    VARYING_GAIN: DirectCreditScenario(goal_curvature=-1.0, base_gain=0.5, gain_noise_width=0.4),
+    CONFOUNDED_CURVATURE: DirectCreditScenario(goal_curvature=-1.0, **_CONFOUNDED_GAIN),
+    CONFOUNDED_UPWARD: DirectCreditScenario(goal_curvature=0.5, **_CONFOUNDED_GAIN),
+    INHERITED_CURVATURE: InheritedCreditScenario(goal_offset=_GOAL_OFFSET, goal_curvature=-1.0),
+    UNEXPERIMENTED_CURVATURE: InheritedCreditScenario(
+        goal_offset=_GOAL_OFFSET, goal_curvature=-1.0, upper_noise_scale=0.0
+    ),
+}
+
+
+class PrecisionCreditExperiment(SeededExperiment):
+    """Test 11: whether precision credit settles the raw precision at the goal's curvature.
+
+    Controllable conditions use the operating point of test 9 and inherited ones that of test 10,
+    each with a goal whose downward curvature per unit of gain is known:
+    - curvature 1 and 0.25 under unit gain;
+    - a goal that curves upward, where precision should go to zero;
+    - a gain that varies independently of everything else;
+    - a gain that reads the confounder, which the substrate cannot see, with the goal curving
+      down or up;
+    - a non-controllable feature whose experiments come from its parent;
+    - the same feature with no experiments where the context is nonnegative.
+    """
+
+    def __init__(
+        self,
+        direct_solver: DirectCreditSolver | None = None,
+        inherited_solver: InheritedCreditSolver | None = None,
+        *,
+        seeds: int = SEED_COUNT,
+    ) -> None:
+        direct = DirectCreditSolver() if direct_solver is None else direct_solver
+        inherited = InheritedCreditSolver() if inherited_solver is None else inherited_solver
+
+        def solver(scenario: DirectCreditScenario | InheritedCreditScenario) -> Solver[Any]:
+            if isinstance(scenario, DirectCreditScenario):
+                return replace(direct, scenario=scenario)
+            return replace(inherited, scenario=scenario)
+
+        super().__init__(
+            name="sip-precision-credit",
+            variants=[
+                Variant(label=condition, solver=solver(scenario))
+                for condition, scenario in PRECISION_CREDIT_SCENARIOS.items()
+            ],
+            plotters=[
+                PrecisionCreditPlotter(
+                    name="precision-credit-fixed-points",
+                    title="Precision fixed points against the goal's curvature",
+                    curvatures={
+                        condition: -scenario.goal_curvature
+                        for condition, scenario in PRECISION_CREDIT_SCENARIOS.items()
+                    },
+                )
+            ],
+            sweep=[{"seed": seed} for seed in range(seeds)],
+        )
+
+
+sip_precision_credit_experiment = PrecisionCreditExperiment()

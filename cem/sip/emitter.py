@@ -3,6 +3,7 @@
 from typing import Self
 
 import equinox as eqx
+import jax
 import jax.numpy as jnp
 import jax.random as jr
 from efax import NormalNP, NormalPP
@@ -12,7 +13,7 @@ from tjax import JaxRealArray, KeyArray
 from cem.framework.graph import CotangentTraining
 from cem.npn.gaussian import GaussianNeuralProjection
 from cem.sip.credit import Credit, CreditEmission, CreditOutputs
-from cem.sip.instrument import inherit_instrument, instrument_loss
+from cem.sip.instrument import desired_variance_loss, inherit_instrument, instrument_loss
 from cem.sip.losses import SIPLossOutputs
 from cem.sip.messages import InstrumentedMessage
 
@@ -82,6 +83,7 @@ class Emitter(eqx.Module):
     observation_projection: _ObservationProjection
     trace_index: eqx.nn.StateIndex[_ObservationTraces]
     instrument_map: GaussianNeuralProjection
+    desired_variance_map: GaussianNeuralProjection
     credit: Credit
     controllable: bool = eqx.field(static=True)
 
@@ -101,8 +103,10 @@ class Emitter(eqx.Module):
         """Emit an instrumented observation and record the drifts that a later goal will credit.
 
         For a controllable emitter, add the same random displacement to the observation and
-        its instrument. The fresh noise fills the positive gap between inherited instrument
-        variance and squared inherited instrument mean.
+        its instrument. The fresh noise fills the positive gap between the desired variance and
+        the squared inherited instrument mean. The desired variance map reads the parents'
+        instruments, so the noise scale stays exogenous, and estimates the raw observation's
+        variance, which sets the desired experiment size.
 
         Apply gain to the precision of both outgoing messages. With no gain observation, emit
         both at their original precision and use unit gain for credit.
@@ -115,9 +119,13 @@ class Emitter(eqx.Module):
         raw_observation, pullback = self.observation_projection.infer(observation_content)
         inherited_instrument = inherit_instrument(self.instrument_map, predictor.instrument)
         inherited = inherited_instrument.to_variance_parametrization()
+        log_desired_variance = self.desired_variance_map.infer(
+            jax.lax.stop_gradient(predictor.instrument)
+        ).mean()
 
         if self.controllable:
-            local_variance = jnp.maximum(0.0, inherited.variance - jnp.square(inherited.mean))
+            desired_variance = jnp.exp(log_desired_variance)
+            local_variance = jnp.maximum(0.0, desired_variance - jnp.square(inherited.mean))
             displacement = jnp.sqrt(local_variance) * jr.normal(key, inherited.mean.shape)
             noised_raw_observation = _shift_mean(raw_observation, displacement)
             noised_instrument = _shift_mean(inherited_instrument, displacement)
@@ -159,7 +167,7 @@ class Emitter(eqx.Module):
             pullback,
             ObservationCoordinates(
                 mean=credit_emission.shrinkage_cotangent,
-                precision=jnp.zeros_like(precision_contribution),
+                precision=credit_emission.precision_shrinkage_cotangent,
             ),
         )
         return state, EmitterEmission(
@@ -171,7 +179,8 @@ class Emitter(eqx.Module):
             precision_drift=precision_drift,
             shrinkage_drift=shrinkage_drift,
             credit_emission=credit_emission,
-            loss=instrument_loss(inherited_instrument, raw_observation, gain),
+            loss=instrument_loss(inherited_instrument, raw_observation, gain)
+            + desired_variance_loss(log_desired_variance, raw_observation, gain),
         )
 
     def credit_goal(
@@ -249,6 +258,7 @@ class Emitter(eqx.Module):
         instrument_map: GaussianNeuralProjection,
         credit: Credit,
         *,
+        desired_variance_map: GaussianNeuralProjection,
         controllable: bool,
     ) -> Self:
         observation_projection: _ObservationProjection = CotangentTraining(
@@ -261,6 +271,7 @@ class Emitter(eqx.Module):
                 _ObservationTraces(mean=empty_trace, precision=empty_trace, shrinkage=empty_trace)
             ),
             instrument_map=instrument_map,
+            desired_variance_map=desired_variance_map,
             credit=credit,
             controllable=controllable,
         )

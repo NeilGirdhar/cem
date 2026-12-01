@@ -38,10 +38,11 @@ def _emitter(
             streams=streams,
         )
 
-    credit = Credit.create(substrate_map(1), substrate_map(2 * n))
+    credit = Credit.create(substrate_map(1), substrate_map(3 * n))
     return Emitter.create(
         observation_map=observation_map,
         instrument_map=instrument_map,
+        desired_variance_map=substrate_map(n),
         credit=credit,
         controllable=controllable,
     )
@@ -58,17 +59,19 @@ def _inherited(emitter: Emitter, predictor_instrument: NormalNP) -> tuple[jnp.nd
     return inherited.mean, inherited.precision
 
 
-def test_local_variance_matches_inherited_moments(
+def test_local_variance_tops_up_to_the_desired_variance(
     streams: Mapping[str, RngStream],
 ) -> None:
-    """V_local equals max(0, var_inh - mean_inh^2) at the actual inherited moments."""
+    """V_local is max(0, V_desired - mean_inh^2); V_desired reads the parents' instruments."""
     n = 3
     emitter = _emitter(n, content_dim=1, instrument_dim=4, controllable=True, streams=streams)
     predictor_instrument = _message(
         jnp.asarray([0.4, -0.3, 0.1, 0.2]), jnp.asarray([1.0, 2.0, 0.5, 1.0])
     )
     inherited_mean, inherited_precision = _inherited(emitter, predictor_instrument)
-    expected = jnp.maximum(0.0, jnp.reciprocal(inherited_precision) - jnp.square(inherited_mean))
+    del inherited_precision
+    desired = jnp.exp(emitter.desired_variance_map.infer(predictor_instrument).mean())
+    expected = jnp.maximum(0.0, desired - jnp.square(inherited_mean))
     state = eqx.nn.State(emitter)
     _, outputs = emitter.step(
         state,
@@ -224,7 +227,7 @@ def test_observation_projection_stops_gradients_at_its_input(
 def test_instrument_loss_trains_only_the_instrument_map(
     streams: Mapping[str, RngStream],
 ) -> None:
-    """The emitter's loss trains its instrument map but not the parents' messages or gain."""
+    """The emitter's loss trains its instrument and desired variance maps, not its inputs."""
     n = 2
     emitter = _emitter(n, content_dim=1, instrument_dim=n, controllable=True, streams=streams)
     state = eqx.nn.State(emitter)
@@ -252,4 +255,5 @@ def test_instrument_loss_trains_only_the_instrument_map(
         )
     )
     assert jnp.any(jnp.abs(model_gradient.instrument_map.layers[-1].weight.value) > 0)
+    assert jnp.any(jnp.abs(model_gradient.desired_variance_map.layers[-1].weight.value) > 0)
     assert all(jnp.allclose(leaf, 0.0) for leaf in tree.leaves((predictor_gradient, gain_gradient)))

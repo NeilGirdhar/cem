@@ -351,9 +351,10 @@ class DirectCreditScenario(eqx.Module):
     """A goal whose confounded correlation with a controllable feature opposes its causal effect.
 
     The feature's observation content reveals a standard normal confounder U. The goal is
-    G = γ β x + λ U + η, where x is the feature's emitted value and γ its gain: the goal responds
-    to x through the gain, as children receive the gain-scaled observation. The causal derivative
-    of the goal with respect to x is γ β. With β > 0 and λ < 0, an emitter whose observation tracks
+    G = γ (β x + δ x² / 2) + λ U + η, where x is the feature's emitted value and γ its gain: the
+    goal responds to x through the gain, as children receive the gain-scaled observation. The
+    causal derivative of the goal with respect to x is γ (β + δ x), and its downward curvature per
+    unit of gain is -δ. With β > 0 and λ < 0, an emitter whose observation tracks
     U sees the goal fall as x rises, even though raising x raises the goal.
 
     The gain is g(U) + γ̃, where g(U) = base + κ tanh(U) and the gain instrument γ̃ is drawn uniformly
@@ -361,6 +362,7 @@ class DirectCreditScenario(eqx.Module):
     """
 
     causal_effect: float = eqx.field(static=True, default=1.0)  # β
+    goal_curvature: float = eqx.field(static=True, default=0.0)  # δ
     goal_confounding: float = eqx.field(static=True, default=-3.0)  # λ
     goal_noise_scale: float = eqx.field(static=True, default=0.5)
     base_gain: float = eqx.field(static=True, default=1.0)
@@ -391,7 +393,7 @@ class DirectCreditScenario(eqx.Module):
     def goal(self, value: JaxRealArray, sample: DirectCreditSample) -> JaxRealArray:
         """Return the goal when the feature takes the given value."""
         return (
-            sample.gain * self.causal_effect * value
+            sample.gain * (self.causal_effect * value + 0.5 * self.goal_curvature * value**2)
             + self.goal_confounding * sample.confounder
             + sample.goal_noise
         )

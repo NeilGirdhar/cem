@@ -74,6 +74,9 @@ class SIPFeature(eqx.Module):
         emitter = Emitter.create(
             observation_map=observation_map,
             instrument_map=instrument_map,
+            desired_variance_map=GaussianNeuralProjection.create(
+                in_features=sizes.predictor, out_features=n, streams=streams
+            ),
             credit=_credit(sizes.predictor, n, streams),
             controllable=controllable,
         )
@@ -366,6 +369,9 @@ class ProspectFeature(eqx.Module):
         emitter = Emitter.create(
             observation_map=observation_map,
             instrument_map=instrument_map,
+            desired_variance_map=GaussianNeuralProjection.create(
+                in_features=predictor_features, out_features=n, streams=streams
+            ),
             credit=_credit(predictor_features, n, streams),
             controllable=False,
         )
@@ -494,8 +500,8 @@ class TDFeature(eqx.Module):
 def _credit(substrate_features: int, channels: int, streams: Mapping[str, RngStream]) -> Credit:
     """Build a credit circuit whose maps read a substrate of the given width.
 
-    The goal baseline map emits one component, and the goal moment map emits a linear and a
-    quadratic moment per channel.
+    The goal baseline map emits one component, and the goal moment map emits a linear moment, a
+    quadratic moment, and an expected total variance per channel.
     """
 
     def substrate_map(out_features: int) -> GaussianNeuralProjection:
@@ -503,4 +509,4 @@ def _credit(substrate_features: int, channels: int, streams: Mapping[str, RngStr
             in_features=substrate_features, out_features=out_features, streams=streams
         )
 
-    return Credit.create(substrate_map(1), substrate_map(2 * channels))
+    return Credit.create(substrate_map(1), substrate_map(3 * channels))

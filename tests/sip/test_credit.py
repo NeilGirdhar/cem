@@ -33,7 +33,7 @@ def _baseline_projection(
 def _credit(substrate_dim: int, streams: Mapping[str, RngStream], *, channels: int = 1) -> Credit:
     return Credit.create(
         _baseline_projection(substrate_dim, streams),
-        _baseline_projection(substrate_dim, streams, out_features=2 * channels),
+        _baseline_projection(substrate_dim, streams, out_features=3 * channels),
     )
 
 
@@ -112,25 +112,21 @@ def test_emit_records_contributions(streams: Mapping[str, RngStream]) -> None:
         predictor=_predictor(1.25, 0.5),
     )
 
-    # The experiments carry no gain, and the quadratic one is centred by the instrument's variance.
-    quadratic_experiment = jnp.square(inst_mean) - 1.0 / inst_precision
+    # The experiments carry no gain, and the quadratic one is centred by the expected total
+    # variance at the emission's substrate.
+    _, quadratic_moment, total_variance = credit.goal_moments(
+        predictor_substrate(_predictor(1.25, 0.5))
+    )
+    quadratic_experiment = jnp.square(inst_mean) - total_variance
     assert jnp.allclose(emission.retained.linear_experiment, inst_precision * inst_mean)
+    assert jnp.allclose(emission.retained.squared_experiment, jnp.square(inst_mean))
     assert jnp.allclose(emission.retained.quadratic_experiment, quadratic_experiment)
     # Precision credit gates the quadratic moment by gain and adds the model's own curvature.
-    _, quadratic_moment = credit.goal_moments(predictor_substrate(_predictor(1.25, 0.5)))
     curvature = 0.5 * raw_precision * jnp.square(quadratic_experiment)
     expected = -0.5 * gain * (quadratic_moment + curvature)
     assert jnp.allclose(emission.precision_contribution, expected)
     assert jnp.allclose(emission.shrinkage_cotangent, -raw_mean * gain * raw_precision)
     assert jnp.allclose(emission.retained.predictor_substrate.mean(), 0.75)
-
-
-def test_absent_instrument_carries_no_quadratic_experiment(
-    streams: Mapping[str, RngStream],
-) -> None:
-    emission = _emit(_credit(1, streams), inst_mean=jnp.zeros(1), inst_precision=jnp.zeros(1))
-    assert jnp.allclose(emission.retained.quadratic_experiment, 0.0)
-    assert jnp.all(jnp.isfinite(emission.precision_contribution))
 
 
 def test_goal_residual_uses_the_previous_emission(streams: Mapping[str, RngStream]) -> None:
@@ -222,7 +218,7 @@ def test_moment_contribution_gates_the_estimated_moment_by_gain(
     predictor = _predictor(0.7, 0.2)
     gain = jnp.asarray([0.5, 2.0])
     emission = _emit(credit, inst_mean=jnp.asarray([1.0, -3.0]), gain=gain, predictor=predictor)
-    linear_moment, _ = credit.goal_moments(predictor_substrate(predictor))
+    linear_moment, _, _ = credit.goal_moments(predictor_substrate(predictor))
     assert jnp.allclose(emission.moment_contribution, gain * linear_moment)
     # The instrument does not enter moment credit.
     other = _emit(credit, inst_mean=jnp.asarray([4.0, 0.0]), gain=gain, predictor=predictor)
@@ -232,11 +228,12 @@ def test_moment_contribution_gates_the_estimated_moment_by_gain(
 def test_goal_moment_fit_predicts_the_experiment_times_the_residual(
     streams: Mapping[str, RngStream],
 ) -> None:
-    """The gated moments predict each channel's experiments times the goal residual.
+    """The gated moments predict the experiments times the goal residual, and the total variance.
 
     The experiments and the gain come from the emission that the goal follows: the linear
     experiment is the instrument's mean times its precision, and the quadratic experiment is its
-    squared mean less its variance. The loss trains only the goal moment map.
+    squared mean less the expected total variance. The expected total variance, ungated, predicts
+    the squared mean. The loss trains only the goal moment map.
     """
     credit = _credit(1, streams, channels=2)
     inst_mean = jnp.asarray([1.0, -2.0])
@@ -253,13 +250,16 @@ def test_goal_moment_fit_predicts_the_experiment_times_the_residual(
         state, _ = circuit.credit(eqx.nn.State(circuit), first, jnp.asarray(0.0))
         return circuit.credit(state, later, goal)[1]
 
-    linear_moment, quadratic_moment = credit.goal_moments(predictor_substrate(predictor))
+    linear_moment, quadratic_moment, total_variance = credit.goal_moments(
+        predictor_substrate(predictor)
+    )
     residual = outputs(credit).baseline_goal_residual
     linear_target = inst_precision * inst_mean * residual
-    quadratic_target = (jnp.square(inst_mean) - 1.0 / inst_precision) * residual
+    quadratic_target = (jnp.square(inst_mean) - total_variance) * residual
     expected = 0.5 * (
         jnp.sum(jnp.square(gain * linear_moment - linear_target))
         + jnp.sum(jnp.square(gain * quadratic_moment - quadratic_target))
+        + jnp.sum(jnp.square(total_variance - jnp.square(inst_mean)))
     )
     assert jnp.allclose(outputs(credit).goal_moment_loss, expected)
 
@@ -268,19 +268,31 @@ def test_goal_moment_fit_predicts_the_experiment_times_the_residual(
     assert all(jnp.allclose(leaf, 0.0) for leaf in tree.leaves(gradient.goal_baseline_map))
 
 
-def test_zero_gain_teaches_the_goal_moment_map_nothing(streams: Mapping[str, RngStream]) -> None:
-    """A gated prediction is zero at zero gain, so that emission gives the map no gradient."""
+def test_zero_gain_lets_the_goal_teach_the_goal_moment_map_nothing(
+    streams: Mapping[str, RngStream],
+) -> None:
+    """At zero gain the gated moments predict zero, so the goal does not reach the map.
+
+    The ungated expected total variance still learns the experiment's size, which does not
+    depend on the goal.
+    """
     credit = _credit(1, streams)
     predictor = _predictor(0.7, 0.2)
     first = _emit(credit, inst_mean=jnp.ones(1), gain=jnp.zeros(1), predictor=predictor)
     later = _emit(credit, inst_mean=jnp.zeros(1), predictor=_predictor(-0.4, 0.3))
 
-    def loss(circuit: Credit) -> JaxRealArray:
-        state, _ = circuit.credit(eqx.nn.State(circuit), first, jnp.asarray(0.0))
-        return circuit.credit(state, later, jnp.asarray(4.0))[1].goal_moment_loss
+    def gradient(goal: float) -> Credit:
+        def loss(circuit: Credit) -> JaxRealArray:
+            state, _ = circuit.credit(eqx.nn.State(circuit), first, jnp.asarray(0.0))
+            return circuit.credit(state, later, jnp.asarray(goal))[1].goal_moment_loss
 
-    gradient = eqx.filter_grad(loss)(credit)
-    assert all(jnp.allclose(leaf, 0.0) for leaf in tree.leaves(gradient.goal_moment_map))
+        return eqx.filter_grad(loss)(credit)
+
+    low, high = gradient(0.0), gradient(4.0)
+    for low_leaf, high_leaf in zip(
+        tree.leaves(low.goal_moment_map), tree.leaves(high.goal_moment_map), strict=True
+    ):
+        assert jnp.allclose(low_leaf, high_leaf)
 
 
 def test_quadratic_experiment_applies_only_to_the_next_goal(
@@ -292,13 +304,13 @@ def test_quadratic_experiment_applies_only_to_the_next_goal(
     state, _ = credit.credit(
         eqx.nn.State(credit), _emit(credit, inst_mean=jnp.asarray([2.0])), jnp.asarray(0.0)
     )
-    first = lag_filter.value(state.get(credit.state_index)).quadratic_experiment
-    assert jnp.allclose(first, 3.0)
+    first = lag_filter.value(state.get(credit.state_index)).squared_experiment
+    assert jnp.allclose(first, 4.0)
 
     # A later emission replaces the retained experiment rather than adding to it.
     state, _ = credit.credit(state, _emit(credit, inst_mean=jnp.zeros(1)), jnp.asarray(0.0))
-    second = lag_filter.value(state.get(credit.state_index)).quadratic_experiment
-    assert jnp.allclose(second, -1.0)
+    second = lag_filter.value(state.get(credit.state_index)).squared_experiment
+    assert jnp.allclose(second, 0.0)
 
 
 def _with_affine(
@@ -364,6 +376,7 @@ def test_goal_offset_moves_per_emission_credit_but_not_the_moment_targets(
     emitter = Emitter.create(
         observation_map=_with_affine(_baseline_projection(1, streams), 1.0, 0.0),
         instrument_map=_with_affine(_baseline_projection(1, streams), 1.0, 0.0),
+        desired_variance_map=_baseline_projection(1, streams),
         credit=_credit(1, streams),
         controllable=False,
     )

@@ -291,10 +291,45 @@ full configuration and writes chart JSON.
       slope flips to −1 for `C ≥ 0`, where the parent's noise shrinks to a tenth or to zero, tests
       regions with weak or no experiments: both rules should make almost no update there.
 
-11. **Precision.** In a controlled Gaussian case, check presence against known pointwise curvature
-    and against smoothed curvature at finite σ. More generally, compare presence with the circuit's
-    constrained-regression optimum. Include contextual baselines, and a condition where the
-    eligibility traces contain insufficient variation to distinguish coefficients.
+11. **Precision credit.** Check that precision credit settles the raw precision at the goal's
+    downward curvature along the experiment. Use the operating-point setups of experiments 9 and
+    10: train only the credit maps, then measure on held-out emissions. Give the goal a known
+    curvature `k` along the emitted value, with a response that scales with gain:
+    `G = γ (βx − k (x − x̄)² / 2) + level`.
+
+    Precision credit's expected cotangent on the raw precision, `E[−γ (q + κc² / 2) / 2]`, is
+    affine in the precision `κ`, where `q` is the fitted quadratic goal moment and `c` the
+    quadratic experiment. Its zero, `κ* = −2 E[γq] / E[γc²]` floored at zero, is the precision the
+    circuit would settle at. Compare `κ*` with `k`, and compute the fixed point of per-emission
+    precision credit, which scales the quadratic contribution by the quadratic goal residual, as
+    the comparison. Conditions:
+    - a controllable feature with unit gain and `k` of 1 and 0.25, where `κ*` should match `k`;
+    - a goal that curves upward, `k < 0`, where `κ*` should be zero;
+    - a gain that varies independently, where `κ*` should still match `k`, not `k E[γ] / E[γ²]`;
+    - a gain that reads a hidden goal level, where `κ*` should still match `k`, while the
+      per-emission rule's fixed point overshoots and stays positive for `k < 0`;
+    - a non-controllable feature, as in experiment 10, where `κ*` should match `k` times the
+      squared first-stage slope, since the instrument is in its own units;
+    - the same feature with no experiments where the context is nonnegative. There the quadratic
+      experiment is near zero, so any quadratic moment that the map carries across from the
+      experimented half pushes the precision, and only precision shrinkage opposes it.
+
+    Precision shrinkage, the precision counterpart of mean shrinkage, pulls the raw precision
+    toward a prior with a small weight. It makes `κ*` a weighted average of the fitted curvature
+    and the prior, biasing it slightly toward the prior where experiments exist and bounding the
+    drift where they do not.
+
+    Each emission's quadratic experiment is its squared instrument mean less the expected total
+    variance, which the goal moment map predicts from the substrate without gain or goal, so
+    inherited and local experiments both inform precision.
+
+    The local variance tops up to the desired variance, which a separate map predicts from the
+    parents' instruments and fits to the raw observation's own variance. The inherited
+    instrument's variance would not do: the instrument loss fits it to the raw observation's
+    variance plus the part of its mean that the parents' instruments leave unexplained.
+
+    Report, per run, `κ*` overall and on each side of the context, the fitted quadratic moment
+    against `−k Var(c) / 2`, and the first-stage slope.
 
 12. **Temporal credit through shared parameters.** One parameter is reused across time steps; the
     credit must sum its contributions correctly. Include the shared-parameter counterexample from

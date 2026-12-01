@@ -9,7 +9,7 @@ from jax import tree
 from tjax import JaxRealArray, RngStream
 
 from cem.npn.gaussian import GaussianNeuralProjection
-from cem.sip.instrument import inherit_instrument, instrument_loss
+from cem.sip.instrument import desired_variance_loss, inherit_instrument, instrument_loss
 
 from .tools import _message
 
@@ -56,3 +56,26 @@ def test_instrument_loss_moves_instrument_towards_observation() -> None:
     gradient = jax.grad(lambda inst: instrument_loss(inst, raw_observation, None))(inherited)
     # Descent raises the precision-weighted mean towards the observed mean.
     assert gradient.mean_times_precision[0] < 0
+
+
+def test_desired_variance_fits_the_raw_observation_variance() -> None:
+    """The desired variance's optimum is the raw variance's mean, whatever the raw means are."""
+    raw = [_message(jnp.asarray([mean]), jnp.asarray([4.0])) for mean in (-2.0, 2.0)]
+
+    def loss(log_variance: JaxRealArray) -> JaxRealArray:
+        return jnp.sum(
+            jnp.stack([desired_variance_loss(log_variance, message, None) for message in raw])
+        )
+
+    slope = jax.grad(loss)
+    assert jnp.allclose(slope(jnp.log(jnp.asarray([0.25]))), 0.0, atol=1e-12)
+    assert slope(jnp.log(jnp.asarray([4.25]))) > 0
+
+
+def test_desired_variance_loss_holds_observation_and_gain_fixed() -> None:
+    raw_observation = _message(jnp.asarray([0.5, 0.1]), jnp.asarray([1.0, 3.0]))
+    gain = jnp.asarray([0.3, 0.9])
+    gradients = jax.grad(
+        lambda raw, g: desired_variance_loss(jnp.zeros(2), raw, g), argnums=(0, 1)
+    )(raw_observation, gain)
+    assert _all_zero(gradients)
