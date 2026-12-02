@@ -42,7 +42,7 @@ def _snapshots_to_wandb_dict(x: DataclassInstance | dict[Any, Any], /) -> WandBD
     return {str(k): _snapshots_to_wandb_dict(v) for k, v in x.items()}
 
 
-class ExecutionContext[T: Telemetry]:
+class ExecutionContext[T: Telemetry = Telemetry]:
     """An execution's accumulated telemetry and reporting state."""
 
     def __init__(

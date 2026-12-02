@@ -197,8 +197,10 @@ sharing `datasets.py` and `models.py`.
 
 1. **Data.** Create `cem/<module>/experiments/<group>/datasets.py` with a `ProblemState`, a
    `DataSource`, and a `Problem`.
+
 2. **Model and solver.** Create `cem/<module>/experiments/<group>/models.py` with a `Model` and a
    `Solver`. Every JAX array field must be `LearnableParameter` or `FixedParameter`.
+
 3. **Experiment.** Create `cem/<module>/experiments/<group>/<name>.py` with a `Plotter` subclass
    (implements `plotted_series`) and an `Experiment` subclass. Override `resolve_solver` to apply
    each sweep entry to the base solver. Instantiate the experiment as a module-level singleton:

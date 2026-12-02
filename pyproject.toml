@@ -130,6 +130,9 @@ lint.pylint.max-args = 8
 lint.pylint.max-locals = 25
 lint.preview = true
 
+[tool.ty]
+rules.missing-type-argument = "error"
+
 [tool.pytest]
 addopts = [ "-ra" ]
 filterwarnings = [ "error" ]

@@ -6,6 +6,7 @@ returns false excludes the field for that solver configuration.
 
 from collections.abc import Callable
 from dataclasses import MISSING
+from typing import Any
 
 from optuna.distributions import CategoricalDistribution, FloatDistribution, IntDistribution
 from tjax.dataclasses import field
@@ -56,7 +57,7 @@ def bool_field(
     default: bool,
     static: bool = False,
     optimize: bool = False,
-    condition: Callable[[Solver], bool] | None = None,
+    condition: Callable[[Solver[Any]], bool] | None = None,
 ) -> bool:
     """Declare a Boolean solver field with both values as search choices."""
     domain = CategoricalDistribution((False, True))
@@ -73,7 +74,7 @@ def int_field(
     static: bool = False,
     domain: IntHyperparameterDistribution,
     optimize: bool = False,
-    condition: Callable[[Solver], bool] | None = None,
+    condition: Callable[[Solver[Any]], bool] | None = None,
 ) -> int:
     """Declare an integer solver field with a search range or discrete choices."""
     return field(
@@ -89,7 +90,7 @@ def float_field(
     static: bool = False,
     domain: FloatDistribution,
     optimize: bool = False,
-    condition: Callable[[Solver], bool] | None = None,
+    condition: Callable[[Solver[Any]], bool] | None = None,
 ) -> float:
     """Declare a real-valued solver field with an Optuna search range."""
     return field(

@@ -118,7 +118,7 @@ class RLInference(Inference):
     def _rl_inference_body_fun(
         self,
         body_function: Callable[[_InferenceState], tuple[Any, frozendict[str, NodeConfiguration]]],
-        problem: RLProblem,
+        problem: RLProblem[Any, Any, Any],
         learnable_parameters: Model,
         inference_state: _RLInferenceState,
     ) -> _RLInferenceState:

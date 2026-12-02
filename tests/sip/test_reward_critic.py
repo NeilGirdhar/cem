@@ -6,6 +6,7 @@ import jax.random as jr
 from efax import parameter_concat
 from tjax import JaxRealArray, KeyArray, RngStream
 
+from cem.sip.emitter import EmitterEmission
 from cem.sip.features import ProspectFeature
 from cem.sip.messages import InstrumentedMessage, concat_instrumented_messages
 from cem.sip.reward_critic import RewardCritic, RewardCriticOutputs
@@ -169,7 +170,7 @@ def test_reward_critic_feeds_prospect_outputs_as_td_predictor(
     # Re-run prospects manually with the same keys, then TD directly.
     keys = jr.split(key, len(critic.prospect_features))
     fresh = eqx.nn.State(critic)
-    prospects: list = []
+    prospects: list[EmitterEmission] = []
     for feature, k, oc, predictor in zip(
         critic.prospect_features, keys, observation_content, predictors, strict=True
     ):
