@@ -146,7 +146,7 @@ def test_witness_objectives_do_not_train_prediction_map(
 
 
 @pytest.mark.parametrize(
-    ("witness_objective", "witness_map"), zip(_WITNESS_OBJECTIVES, _WITNESS_MAPS, strict=True)
+    ("witness_objective", "witness_map"), list(zip(_WITNESS_OBJECTIVES, _WITNESS_MAPS, strict=True))
 )
 def test_each_witness_objective_trains_only_its_witness_map(
     streams: Mapping[str, RngStream], witness_objective: str, witness_map: str
