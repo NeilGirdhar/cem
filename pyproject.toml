@@ -15,7 +15,7 @@ keywords = [
   "instrumental-variables",
   "jax",
   "machine-learning",
-  "self-instrumental-purification"
+  "self-instrumental-purification",
 ]
 license = "LicenseRef-Proprietary"
 license-files = [ "LICENSE" ]
@@ -63,8 +63,7 @@ dev = [
   "ruff>=0.17.3",
   "rumdl>=0.3.2",
   "taplo>=0.9.3",
-  "ty>=0.0.97",
-  "vulture>=2.16",
+  "ty>=1",
 ]
 
 [tool.uv]
@@ -107,7 +106,7 @@ lint.ignore = [
   "unused-class-method-argument",
   "unused-function-argument",
   "unused-method-argument",
-  "unused-static-method-argument"
+  "unused-static-method-argument",
 ]
 lint.flake8-errmsg.max-string-length = 40
 lint.flake8-import-conventions.extend-aliases."jax.numpy" = "jnp"
@@ -133,10 +132,6 @@ lint.pydocstyle.convention = "google"
 lint.pylint.max-args = 8
 lint.pylint.max-locals = 25
 lint.preview = true
-
-[tool.vulture]
-ignore_decorators = [ "@cli.command", "@pytest.fixture" ]
-sort_by_size = true
 
 [tool.pyrefly]
 project-includes = [ "**/*.ipynb", "**/*.py*" ]
