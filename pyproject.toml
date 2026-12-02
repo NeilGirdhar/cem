@@ -137,5 +137,6 @@ lint.preview = true
 project-includes = [ "**/*.ipynb", "**/*.py*" ]
 
 [tool.pytest]
-addopts = [ "--disable-warnings" ]
+addopts = [ "-ra" ]
+strict = true
 testpaths = [ "tests" ]
