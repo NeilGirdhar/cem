@@ -221,7 +221,6 @@ dev = [
     { name = "jupyter" },
     { name = "lefthook" },
     { name = "pyproject-fmt" },
-    { name = "pyrefly" },
     { name = "pytest" },
     { name = "pytest-xdist", extra = ["psutil"] },
     { name = "ruff" },
@@ -252,7 +251,6 @@ dev = [
     { name = "jupyter", specifier = ">=1.1.1" },
     { name = "lefthook", specifier = ">=2.2.2" },
     { name = "pyproject-fmt", specifier = ">=2.30.6" },
-    { name = "pyrefly", specifier = ">=1.4" },
     { name = "pytest", specifier = ">=9.2" },
     { name = "pytest-xdist", extras = ["psutil"], specifier = ">=3" },
     { name = "ruff", specifier = ">=0.17.3" },
@@ -1898,21 +1896,6 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/9e/79/63ca8a439353c53b191bdef5ff5c9f778a64c3291388236f509a55b5ab81/pyproject_fmt-2.31.3-cp315-cp315t-manylinux_2_28_x86_64.whl", hash = "sha256:cae2e23675f8d8b206917a52f8287d7872c816b7e573563d8157464d939acecf", size = 1610521, upload-time = "2026-11-30T01:19:19.891Z" },
     { url = "https://files.pythonhosted.org/packages/98/59/4842bc003e69d04eb8309abb5945f0506736d8a2afd057ed0c7282ca3775/pyproject_fmt-2.31.3-cp315-cp315t-musllinux_1_2_aarch64.whl", hash = "sha256:52f1bf10dc45b0df9a4d8eeca8321176870ab3bb17be6149f62f825914f6ba34", size = 1520361, upload-time = "2026-11-30T01:19:21.66Z" },
     { url = "https://files.pythonhosted.org/packages/b3/98/fdfeebf4b2791e0e65c1d07dcaba84b2e94d067457427790e68c6db10dd2/pyproject_fmt-2.31.3-cp315-cp315t-musllinux_1_2_x86_64.whl", hash = "sha256:81afe0ec0c5720b7dd5f6bc2e393c5b293a59c882a26ea0d2dcf4f9e7dc424d3", size = 1833991, upload-time = "2026-11-30T01:19:23.946Z" },
-]
-
-[[package]]
-name = "pyrefly"
-version = "1.5.1"
-source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/b2/ea/4820a65b543fe066d4f79ebc4db81e12a1df5289658bfbea836715e23b30/pyrefly-1.5.1.tar.gz", hash = "sha256:08dd4d704160a49f2b655b04603065ca414a90b9c04ebc2f4581af26f282f723", size = 7747516, upload-time = "2026-11-30T20:51:41.143Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/83/fb/3c34c25e759f894944561c32649677eef1d29d8703ff12aaa133887a3298/pyrefly-1.5.1-py3-none-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:ba044f86399e60f7cb5590d1ee5710ad269db30ea87a0fe1cfa4e7184905868e", size = 16812771, upload-time = "2026-11-30T20:51:16.541Z" },
-    { url = "https://files.pythonhosted.org/packages/74/68/848c2b5f29b9072fcdc7521901d5474351378e742a817ba20e35a5d34ed3/pyrefly-1.5.1-py3-none-manylinux2014_armv7l.manylinux_2_17_armv7l.whl", hash = "sha256:f5208e32b50ea86499eccd1ec9d4d6ac8bc3899cd41692cefcebfb682d494624", size = 17148954, upload-time = "2026-11-30T20:51:20.814Z" },
-    { url = "https://files.pythonhosted.org/packages/8b/02/1826626940bdadbde3bb0316154c72fcc5fcd508b3e1ced3cdf9e383f147/pyrefly-1.5.1-py3-none-manylinux2014_i686.manylinux_2_17_i686.whl", hash = "sha256:cc9606eaca28d32e8a74690d550971a916c3b93ef8efb395891b320c570e3943", size = 18288632, upload-time = "2026-11-30T20:51:23.056Z" },
-    { url = "https://files.pythonhosted.org/packages/37/b9/56b0dd2dde0b9ca54fcfdc308bac3907331ef78d8229e5c7ef0c73f92fb2/pyrefly-1.5.1-py3-none-manylinux2014_ppc64le.manylinux_2_17_ppc64le.whl", hash = "sha256:73902c2185361265d54e0460dd3dc7f7de9dfea4bdc4bfa6385c062e4e59848d", size = 18228937, upload-time = "2026-11-30T20:51:25.103Z" },
-    { url = "https://files.pythonhosted.org/packages/f7/3f/fe6b9da6fd2ca6343bb30d6ecbaee25a8de1f32541632dbcdfc3cdb7cb11/pyrefly-1.5.1-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:5fee830135aad23c9dc8c42918545be671929a70481182600a6d6fa7951ceb60", size = 17404212, upload-time = "2026-11-30T20:51:27.296Z" },
-    { url = "https://files.pythonhosted.org/packages/12/29/b9e375abad9cc2b94f97f5f388c9787b6fac2ac37cb1e119013f90300a7f/pyrefly-1.5.1-py3-none-musllinux_1_2_aarch64.whl", hash = "sha256:a795976cb7b4c73983139de659288f03514bf917790435f4842b12808efeaf99", size = 16768801, upload-time = "2026-11-30T20:51:29.952Z" },
-    { url = "https://files.pythonhosted.org/packages/41/5e/3662851870f48e7acbc083bd44952fa96c24b506d0af4853788f10deb1cb/pyrefly-1.5.1-py3-none-musllinux_1_2_x86_64.whl", hash = "sha256:52dbab8576458cd7d8c856c28717a8f7d730adf046653b34a6b38543f0901faf", size = 17446120, upload-time = "2026-11-30T20:51:32.242Z" },
 ]
 
 [[package]]
