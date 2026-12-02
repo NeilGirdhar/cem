@@ -36,7 +36,7 @@ def _configure_logging(*, log: bool) -> None:
 
 def _write_json(data: dict[str, object], path: Path) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("w") as file:
+    with path.open("w", encoding="utf-8") as file:
         json.dump(data, file, indent=2)
         file.write("\n")
     typer.echo(str(path))
