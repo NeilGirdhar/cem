@@ -26,10 +26,6 @@ indent_size = 4
 max_line_length = 120
 indent_size = 2
 
-[*.typ]
-max_line_length = 100
-indent_size = 2
-
 [*.yml]
 max_line_length = 100
 indent_size = 2
