@@ -810,9 +810,7 @@ class FixedMeanVarianceModel(Model):
             witnesses=Witnesses.create(
                 1,
                 instrument_features=1,
-                integral_hidden_features=mismatch_settings.integral_witness_hidden_features,
-                proportional_hidden_features=mismatch_settings.proportional_witness_hidden_features,
-                damping_weight=mismatch_settings.damping_weight,
+                settings=mismatch_settings,
                 streams=streams,
             ),
             effect=effect,

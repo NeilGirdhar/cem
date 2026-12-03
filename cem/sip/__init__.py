@@ -25,6 +25,7 @@ from cem.sip.sensations import Sensations
 from cem.sip.settings import (
     EnvironmentFeatures,
     MismatchSettings,
+    PurificationSettings,
     SIPAgentSettings,
     TDSettings,
 )
@@ -51,6 +52,7 @@ __all__ = [
     "ProportionalWitnessMap",
     "ProspectFeature",
     "ProspectFeatureOutputs",
+    "PurificationSettings",
     "RecruiterFeature",
     "RetainedEmission",
     "RewardCritic",

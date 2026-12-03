@@ -4,12 +4,14 @@ import math
 from dataclasses import dataclass, field
 
 
-@dataclass(frozen=True)
-class MismatchSettings:
-    """Hidden-layer widths for a mismatch circuit's maps and the weight of its proportional loss.
+@dataclass(frozen=True, kw_only=True)
+class PurificationSettings:
+    """Hidden-layer widths for a prediction map and its witnesses, and the proportional weight.
 
-    A damping weight of zero removes the proportional loss from the prediction's update, which
-    leaves integral-only purification. The proportional witness still trains on its own loss.
+    The damping weight scales the proportional objective within the confounding objective. A
+    damping weight of zero removes the proportional loss from the prediction's update, which leaves
+    integral-only purification. The proportional witness still trains on its own loss. See
+    `sip-prediction-purification` in the thesis.
     """
 
     prediction_hidden_features: int | tuple[int, ...] = ()
@@ -23,20 +25,16 @@ class MismatchSettings:
             raise ValueError(msg)
 
 
-@dataclass(frozen=True)
-class TDSettings:
-    """The TD discount, hidden-layer widths for the circuit's maps, and its damping weight."""
+@dataclass(frozen=True, kw_only=True)
+class MismatchSettings(PurificationSettings):
+    """Purification settings for a mismatch circuit."""
+
+
+@dataclass(frozen=True, kw_only=True)
+class TDSettings(PurificationSettings):
+    """Purification settings for the TD-error circuit, and its discount."""
 
     discount: float = 1.0
-    prediction_hidden_features: int | tuple[int, ...] = ()
-    integral_witness_hidden_features: int | tuple[int, ...] = ()
-    proportional_witness_hidden_features: int | tuple[int, ...] = ()
-    damping_weight: float = 1.0
-
-    def __post_init__(self) -> None:
-        if not math.isfinite(self.damping_weight) or self.damping_weight <= 0:
-            msg = "damping_weight must be finite and positive"
-            raise ValueError(msg)
 
 
 @dataclass(frozen=True, kw_only=True)

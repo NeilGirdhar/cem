@@ -12,6 +12,7 @@ from tjax import JaxRealArray, RngStream
 from cem.framework.graph import FixedParameter
 from cem.perceptron.mlp import MLP
 from cem.sip.parameters import WitnessMultiplierParameter
+from cem.sip.settings import PurificationSettings
 
 
 class _InstrumentPerceptron(eqx.Module):
@@ -268,30 +269,29 @@ class Witnesses(eqx.Module):
         n: int,
         *,
         instrument_features: int,
-        integral_hidden_features: int | tuple[int, ...],
-        proportional_hidden_features: int | tuple[int, ...],
-        damping_weight: float,
+        settings: PurificationSettings,
         streams: Mapping[str, RngStream],
     ) -> Self:
         """Build witnesses for `n` channels from `instrument_features` instruments.
 
-        The multiplier starts at zero, so the norm bound is inactive until the witness exceeds it.
+        The settings give the witness maps' hidden widths and the damping weight. The multiplier
+        starts at zero, so the norm bound is inactive until the witness exceeds it.
         """
         return cls(
             integral_map=IntegralWitnessMap.create(
                 n,
                 instrument_features=instrument_features,
-                hidden_features=integral_hidden_features,
+                hidden_features=settings.integral_witness_hidden_features,
                 streams=streams,
             ),
             proportional_map=ProportionalWitnessMap.create(
                 n,
                 instrument_features=instrument_features,
-                hidden_features=proportional_hidden_features,
+                hidden_features=settings.proportional_witness_hidden_features,
                 streams=streams,
             ),
             multiplier=WitnessMultiplierParameter(jnp.zeros(())),
-            damping_weight=FixedParameter(jnp.asarray(damping_weight, dtype=jnp.float64)),
+            damping_weight=FixedParameter(jnp.asarray(settings.damping_weight, dtype=jnp.float64)),
         )
 
     def infer(

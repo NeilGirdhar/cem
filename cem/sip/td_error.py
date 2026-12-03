@@ -78,9 +78,7 @@ class TDError(eqx.Module):
             witnesses=Witnesses.create(
                 n,
                 instrument_features=predictor_features,
-                integral_hidden_features=td_settings.integral_witness_hidden_features,
-                proportional_hidden_features=td_settings.proportional_witness_hidden_features,
-                damping_weight=td_settings.damping_weight,
+                settings=td_settings,
                 streams=streams,
             ),
             discount=FixedParameter(jnp.asarray(td_settings.discount, dtype=jnp.float64)),
