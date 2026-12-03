@@ -81,7 +81,7 @@ def test_local_variance_tops_up_to_the_desired_variance(
         gain_observation=_message(jnp.ones(n), jnp.ones(n)),
         goal=jnp.asarray(0.0),
     )
-    assert jnp.allclose(outputs.local_variance, expected)
+    assert jnp.allclose(outputs.emission.local_variance, expected)
 
 
 def test_same_displacement_shifts_both_means(streams: Mapping[str, RngStream]) -> None:
@@ -103,12 +103,12 @@ def test_same_displacement_shifts_both_means(streams: Mapping[str, RngStream]) -
         gain_observation=_message(jnp.ones(n), jnp.ones(n)),
         goal=jnp.asarray(0.0),
     )
-    noised_inst_mean = outputs.noised_instrument.mean()
+    noised_inst_mean = outputs.emission.noised_instrument.mean()
     inst_displacement = noised_inst_mean - inherited_mean
     # `observation` is gain-scaled with gain=1 here, so its mean equals the noised
     # raw mean; `raw_observation.mean` is pre-noise.
-    raw_mean = outputs.raw_observation.mean()
-    obs_mean = outputs.message.observation.mean()
+    raw_mean = outputs.emission.raw_observation.mean()
+    obs_mean = outputs.emission.message.observation.mean()
     obs_displacement = obs_mean - raw_mean
     assert jnp.allclose(inst_displacement, obs_displacement)
 
@@ -127,14 +127,14 @@ def test_non_controllable_passes_through(streams: Mapping[str, RngStream]) -> No
         gain_observation=_message(gain, jnp.ones(n)),
         goal=jnp.asarray(0.0),
     )
-    assert jnp.allclose(outputs.local_variance, 0.0)
+    assert jnp.allclose(outputs.emission.local_variance, 0.0)
     assert jnp.allclose(
-        outputs.message.observation.mean_times_precision,
-        gain * outputs.raw_observation.mean_times_precision,
+        outputs.emission.message.observation.mean_times_precision,
+        gain * outputs.emission.raw_observation.mean_times_precision,
     )
     assert jnp.allclose(
-        outputs.message.observation.negative_half_precision,
-        gain * outputs.raw_observation.negative_half_precision,
+        outputs.emission.message.observation.negative_half_precision,
+        gain * outputs.emission.raw_observation.negative_half_precision,
     )
 
 
@@ -163,8 +163,7 @@ def test_credit_applies_at_emission(streams: Mapping[str, RngStream]) -> None:
         )
 
     initial_state = eqx.nn.State(emitter)
-    _, emission = emitter.emit(
-        _clone(initial_state),
+    emission = emitter.emit(
         jr.key(0),
         observation_content=content,
         predictor=predictor,

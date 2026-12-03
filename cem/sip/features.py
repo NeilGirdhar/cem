@@ -120,17 +120,18 @@ class SIPFeature(eqx.Module):
             gain_observation=gain_observation,
             goal=goal,
         )
+        emission = emitter_outputs.emission
         mismatch_outputs = self.mismatch.step(
-            raw_observation=emitter_outputs.raw_observation,
-            local_variance=emitter_outputs.local_variance,
+            raw_observation=emission.raw_observation,
+            local_variance=emission.local_variance,
             predictor=predictor,
             gain=gain,
             streams=streams,
             inference=inference,
         )
-        new_state = new_state.set(self.last_message_index, emitter_outputs.message)
+        new_state = new_state.set(self.last_message_index, emission.message)
         return new_state, SIPFeatureOutputs(
-            message=emitter_outputs.message,
+            message=emission.message,
             observation_mismatch=mismatch_outputs.mismatch,
             reconstruction_loss=mismatch_outputs.reconstruction_loss,
             confounding_objective=mismatch_outputs.confounding_objective,
@@ -396,15 +397,13 @@ class ProspectFeature(eqx.Module):
         evidence scaling.
         """
         gain_observation = None if gain is None else gain.observation
-        new_state, emission = self.emitter.emit(
-            state,
+        emission = self.emitter.emit(
             key,
             observation_content=observation_content,
             predictor=predictor,
             gain_observation=gain_observation,
         )
-        new_state = new_state.set(self.last_message_index, emission.message)
-        return new_state, emission
+        return state.set(self.last_message_index, emission.message), emission
 
     def credit(
         self,
@@ -422,11 +421,11 @@ class ProspectFeature(eqx.Module):
         emitter's goal, so the goal is the negated dissonance of the TD prediction: the sum of its
         reconstruction loss and confounding objective, negated.
         """
-        new_state, _, credit_loss = self.emitter.credit_goal(
+        new_state, credit_outputs = self.emitter.credit_goal(
             state, emission, -(reconstruction + confounding)
         )
         return new_state, ProspectFeatureOutputs(
-            message=emission.message, loss=emission.loss + credit_loss
+            message=emission.message, loss=emission.loss + credit_outputs.loss
         )
 
 

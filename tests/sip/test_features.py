@@ -125,8 +125,8 @@ def test_sip_feature_loss_sums_emitter_and_mismatch(
         goal=-(inputs["reconstruction"] + inputs["confounding"]),
     )
     mismatch_outputs = feature.mismatch.step(
-        raw_observation=emitter_outputs.raw_observation,
-        local_variance=emitter_outputs.local_variance,
+        raw_observation=emitter_outputs.emission.raw_observation,
+        local_variance=emitter_outputs.emission.local_variance,
         predictor=inputs["predictor"],
         gain=inputs["gain"],
         streams=streams,
@@ -289,7 +289,7 @@ def test_recruiter_feature_observation_equals_pre_gain(
     )
     assert jnp.allclose(
         outputs.message.observation.mean_times_precision,
-        emitter_outputs.message.observation.mean_times_precision,
+        emitter_outputs.emission.message.observation.mean_times_precision,
     )
 
 

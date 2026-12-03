@@ -145,8 +145,8 @@ def _measure_credit(
     Compute the cotangents from the emission and fit the goal-dependent losses against its
     oracle goal using the same retained record as a sequential emitter.
     """
-    credit_state, emission = emitter.emit(
-        eqx.nn.State(emitter),
+    credit_state = eqx.nn.State(emitter)
+    emission = emitter.emit(
         key,
         observation_content=content,
         predictor=predictor,
@@ -186,9 +186,7 @@ def _measure_credit(
         shrinkage_credit=pull_back_mean(emission.credit_emission.shrinkage_cotangent),
         observational_credit=goal_residual * pull_back_mean(gain * instrument.precision * value),
         mean_jacobian=pull_back_mean(jnp.ones(1)),
-        credit_map_loss=credit_outputs.goal_baseline_loss
-        + credit_outputs.goal_moment_loss
-        + emission.credit_emission.total_variance_loss,
+        credit_map_loss=credit_outputs.loss + emission.credit_emission.total_variance_loss,
         instrument_loss=emission.variation_loss,
     )
 

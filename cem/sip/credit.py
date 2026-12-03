@@ -11,6 +11,7 @@ from tjax.filtering import DelayLine, StagedFilter
 
 from cem.framework.graph import FixedParameter
 from cem.npn.gaussian import GaussianNeuralProjection
+from cem.sip.losses import SIPLossOutputs
 from cem.sip.messages import InstrumentedMessage
 
 
@@ -82,11 +83,11 @@ class CreditEmission(eqx.Module):
     retained: RetainedEmission
 
 
-class CreditOutputs(eqx.Module):
+class CreditOutputs(SIPLossOutputs):
     """The goal residual and the losses that fit the goal baseline and the goal moments.
 
     The baseline goal residual forms the goal moment map's targets and is held fixed, so the moment
-    fit does not train the baseline.
+    fit does not train the baseline. The loss is the sum of the two fits.
     """
 
     baseline_goal_residual: JaxRealArray  # scalar
@@ -188,7 +189,7 @@ class Credit(eqx.Module):
     def emit(
         self,
         *,
-        gain_observation: NormalNP | None,
+        gain: JaxRealArray | None,
         noised_instrument: NormalNP,
         predictor: InstrumentedMessage,
         raw_observation: NormalNP,
@@ -209,9 +210,7 @@ class Credit(eqx.Module):
         """
         instrument = noised_instrument.to_precision_parametrization()
         raw = raw_observation.to_precision_parametrization()
-        gain = jnp.broadcast_to(
-            1.0 if gain_observation is None else gain_observation.mean(), instrument.mean.shape
-        )
+        gain = jnp.broadcast_to(1.0 if gain is None else gain, instrument.mean.shape)
         substrate = predictor_substrate(predictor)
         linear_moment, quadratic_moment, total_variance = self.goal_moments(
             stop_gradient(substrate)
@@ -270,10 +269,15 @@ class Credit(eqx.Module):
         )
         new_state = state.set(self.state_index, lag_filter.update(filter_state, emission.retained))
         weight = retained.weight
+        goal_baseline_loss = 0.5 * weight * jnp.square(baseline_goal_residual)
+        goal_moment_loss = (
+            0.5
+            * weight
+            * (jnp.sum(jnp.square(linear_residual)) + jnp.sum(jnp.square(quadratic_residual)))
+        )
         return new_state, CreditOutputs(
             baseline_goal_residual=residual,
-            goal_baseline_loss=0.5 * weight * jnp.square(baseline_goal_residual),
-            goal_moment_loss=0.5
-            * weight
-            * (jnp.sum(jnp.square(linear_residual)) + jnp.sum(jnp.square(quadratic_residual))),
+            goal_baseline_loss=goal_baseline_loss,
+            goal_moment_loss=goal_moment_loss,
+            loss=goal_baseline_loss + goal_moment_loss,
         )

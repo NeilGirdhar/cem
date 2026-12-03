@@ -51,13 +51,9 @@ class EmitterEmission(SIPLossOutputs):
 
 
 class EmitterOutputs(SIPLossOutputs):
-    """The outgoing message and the signals used to score and train its observation."""
+    """An emission and the fit of the credit maps to the goal that arrives with it."""
 
-    message: InstrumentedMessage
-    raw_observation: NormalNP
-    noised_instrument: NormalNP
-    local_variance: JaxRealArray
-    credit_emission: CreditEmission
+    emission: EmitterEmission
     credit_outputs: CreditOutputs
 
 
@@ -79,13 +75,12 @@ class Emitter(eqx.Module):
 
     def emit(
         self,
-        state: eqx.nn.State,
         key: KeyArray,
         *,
         observation_content: NormalNP,
         predictor: InstrumentedMessage,
         gain_observation: NormalNP | None,
-    ) -> tuple[eqx.nn.State, EmitterEmission]:
+    ) -> EmitterEmission:
         """Emit an instrumented observation and apply its credit.
 
         For a controllable emitter, add the same random displacement to the observation and
@@ -132,7 +127,7 @@ class Emitter(eqx.Module):
             instrument = noised_instrument.scale_evidence(gain)
 
         credit_emission = self.credit.emit(
-            gain_observation=gain_observation,
+            gain=gain,
             noised_instrument=noised_instrument,
             predictor=predictor,
             raw_observation=raw_observation,
@@ -153,7 +148,7 @@ class Emitter(eqx.Module):
         variation_loss = instrument_loss(
             inherited_instrument, raw_observation, gain
         ) + desired_variance_loss(log_desired_variance, raw_observation, gain)
-        return state, EmitterEmission(
+        return EmitterEmission(
             message=InstrumentedMessage(observation, instrument),
             raw_observation=raw_observation,
             noised_instrument=noised_instrument,
@@ -165,16 +160,13 @@ class Emitter(eqx.Module):
 
     def credit_goal(
         self, state: eqx.nn.State, emission: EmitterEmission, goal: JaxRealArray
-    ) -> tuple[eqx.nn.State, CreditOutputs, JaxRealArray]:
+    ) -> tuple[eqx.nn.State, CreditOutputs]:
         """Fit the goal baseline and goal moments to the retained emission, then retain this one.
 
         The arriving goal reaches the observation map only through the goal moment map, which
-        shapes the credit of later emissions. Return the new state, the credit outputs, and the
-        loss, the sum of the goal baseline and goal moment losses.
+        shapes the credit of later emissions.
         """
-        new_state, credit_outputs = self.credit.credit(state, emission.credit_emission, goal)
-        loss = credit_outputs.goal_baseline_loss + credit_outputs.goal_moment_loss
-        return new_state, credit_outputs, loss
+        return self.credit.credit(state, emission.credit_emission, goal)
 
     def step(
         self,
@@ -193,22 +185,17 @@ class Emitter(eqx.Module):
         so `RewardCritic.step` calls `emit` on each prospect, runs the TD feature, and then calls
         `credit_goal`. See `emit`, `credit_goal`, and `Credit`.
         """
-        state, emission = self.emit(
-            state,
+        emission = self.emit(
             key,
             observation_content=observation_content,
             predictor=predictor,
             gain_observation=gain_observation,
         )
-        state, credit_outputs, credit_loss = self.credit_goal(state, emission, goal)
+        state, credit_outputs = self.credit_goal(state, emission, goal)
         return state, EmitterOutputs(
-            message=emission.message,
-            raw_observation=emission.raw_observation,
-            noised_instrument=emission.noised_instrument,
-            local_variance=emission.local_variance,
-            credit_emission=emission.credit_emission,
+            emission=emission,
             credit_outputs=credit_outputs,
-            loss=emission.loss + credit_loss,
+            loss=emission.loss + credit_outputs.loss,
         )
 
     @classmethod

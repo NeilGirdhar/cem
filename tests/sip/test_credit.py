@@ -58,7 +58,7 @@ def _emit(
     n = inst_mean.shape[0]
     ones = jnp.ones(n)
     return credit.emit(
-        gain_observation=_message(ones if gain is None else gain, ones),
+        gain=ones if gain is None else gain,
         noised_instrument=_message(inst_mean, ones if inst_precision is None else inst_precision),
         predictor=_predictor(0.0, 0.0) if predictor is None else predictor,
         raw_observation=_message(
@@ -166,7 +166,7 @@ def test_each_loss_trains_only_its_map(streams: Mapping[str, RngStream]) -> None
         state = eqx.nn.State(circuit)
         for goal in (0.0, 1.0):
             emission = circuit.emit(
-                gain_observation=_message(jnp.ones(n), jnp.ones(n)),
+                gain=jnp.ones(n),
                 noised_instrument=_message(jnp.full(n, 1.5), jnp.ones(n)),
                 predictor=predictor_message,
                 raw_observation=raw_observation,
@@ -354,8 +354,7 @@ def _echo_emissions(emitter: Emitter, draws: JaxRealArray) -> CreditEmission:
         return _message(value[jnp.newaxis], jnp.asarray([1e4]))
 
     def recorded(draw: JaxRealArray) -> CreditEmission:
-        _, emission = emitter.emit(
-            eqx.nn.State(emitter),
+        emission = emitter.emit(
             jr.key(0),
             observation_content=precise(draw),
             predictor=InstrumentedMessage(precise(draw), precise(draw)),
