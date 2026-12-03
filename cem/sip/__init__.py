@@ -30,7 +30,7 @@ from cem.sip.settings import (
 )
 from cem.sip.sip_agent import SIPAgent, SIPAgentOutputs
 from cem.sip.td_error import TDError, TDErrorOutputs, TDTraces
-from cem.sip.witness import IntegralWitnessMap, ProportionalWitnessMap
+from cem.sip.witness import IntegralWitnessMap, ProportionalWitnessMap, Witnesses
 
 __all__ = [
     "Credit",
@@ -73,5 +73,6 @@ __all__ = [
     "TDFeatureOutputs",
     "TDSettings",
     "TDTraces",
+    "Witnesses",
     "concat_instrumented_messages",
 ]

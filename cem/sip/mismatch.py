@@ -9,18 +9,11 @@ import jax.numpy as jnp
 from efax import NormalNP, NormalPP, NormalVP, parameter_concat
 from tjax import JaxRealArray, RngStream
 
-from cem.framework.graph import FixedParameter
 from cem.npn.gaussian import GaussianNeuralProjection
 from cem.sip.losses import SIPLossOutputs
 from cem.sip.messages import InstrumentedMessage
-from cem.sip.parameters import WitnessMultiplierParameter
 from cem.sip.settings import MismatchSettings
-from cem.sip.witness import (
-    IntegralWitnessMap,
-    ProportionalWitnessMap,
-    witness_objectives,
-    witness_residuals,
-)
+from cem.sip.witness import Witnesses, WitnessObjectives, witness_residuals
 
 
 class MismatchOutputs(SIPLossOutputs):
@@ -28,10 +21,12 @@ class MismatchOutputs(SIPLossOutputs):
 
     mismatch: NormalNP  # 2n unit-presence components; demand for explanation
     reconstruction_loss: JaxRealArray  # scalar
-    confounding_objective: JaxRealArray  # scalar
-    integral_witness_objective: JaxRealArray  # scalar
-    proportional_witness_objective: JaxRealArray  # scalar
-    witness_norm_objective: JaxRealArray  # scalar
+    objectives: WitnessObjectives
+
+    @property
+    def confounding_objective(self) -> JaxRealArray:
+        """The confounding objective, which the prediction descends."""
+        return self.objectives.confounding_objective
 
 
 class _Moments(eqx.Module):
@@ -56,10 +51,7 @@ class Mismatch(eqx.Module):
     """
 
     prediction_map: GaussianNeuralProjection
-    integral_witness_map: IntegralWitnessMap
-    proportional_witness_map: ProportionalWitnessMap
-    witness_multiplier: WitnessMultiplierParameter  # scalar
-    damping_weight: FixedParameter[JaxRealArray]  # scalar
+    witnesses: Witnesses
 
     @classmethod
     def create(
@@ -78,21 +70,13 @@ class Mismatch(eqx.Module):
                 hidden_features=mismatch_settings.prediction_hidden_features,
                 streams=streams,
             ),
-            integral_witness_map=IntegralWitnessMap.create(
+            witnesses=Witnesses.create(
                 n,
                 instrument_features=predictor_features + gain_features,
-                hidden_features=mismatch_settings.integral_witness_hidden_features,
+                integral_hidden_features=mismatch_settings.integral_witness_hidden_features,
+                proportional_hidden_features=mismatch_settings.proportional_witness_hidden_features,
+                damping_weight=mismatch_settings.damping_weight,
                 streams=streams,
-            ),
-            proportional_witness_map=ProportionalWitnessMap.create(
-                n,
-                instrument_features=predictor_features + gain_features,
-                hidden_features=mismatch_settings.proportional_witness_hidden_features,
-                streams=streams,
-            ),
-            witness_multiplier=WitnessMultiplierParameter(jnp.zeros(())),
-            damping_weight=FixedParameter(
-                jnp.asarray(mismatch_settings.damping_weight, dtype=jnp.float64)
             ),
         )
 
@@ -129,26 +113,14 @@ class Mismatch(eqx.Module):
             if gain_instrument is None
             else parameter_concat([predictor.instrument, gain_instrument])
         )
-        objectives = witness_objectives(
-            residuals,
-            integral_witness=self.integral_witness_map.infer(
-                instruments, streams=streams, inference=inference
-            ),
-            proportional_witness=self.proportional_witness_map.infer(
-                instruments, streams=streams, inference=inference
-            ),
-            gain=moments.gain,
-            multiplier=self.witness_multiplier.value,
-            damping_weight=self.damping_weight.value,
+        objectives = self.witnesses.objectives(
+            residuals, instruments, gain=moments.gain, streams=streams, inference=inference
         )
 
         return MismatchOutputs(
             mismatch=reconstruction.mismatch,
             reconstruction_loss=reconstruction.loss,
-            confounding_objective=objectives.confounding_objective,
-            integral_witness_objective=objectives.integral_witness_objective,
-            proportional_witness_objective=objectives.proportional_witness_objective,
-            witness_norm_objective=objectives.witness_norm_objective,
+            objectives=objectives,
             loss=reconstruction.loss + objectives.loss,
         )
 

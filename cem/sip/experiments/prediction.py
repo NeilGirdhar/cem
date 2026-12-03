@@ -45,8 +45,7 @@ from cem.sip.mismatch import Mismatch
 from cem.sip.parameters import WitnessMultiplierParameter
 from cem.sip.settings import MismatchSettings
 from cem.sip.witness import (
-    IntegralWitnessMap,
-    ProportionalWitnessMap,
+    Witnesses,
     integral_witness_objective,
     witness_objectives,
     witness_residuals,
@@ -171,7 +170,7 @@ class PurificationModel(Model):
         The witness is held fixed, so subtracting this term changes only the prediction's update.
         """
         target = jax.lax.stop_gradient(observation.target_observation.to_variance_parametrization())
-        witness = self.mismatch.integral_witness_map.infer(
+        witness = self.mismatch.witnesses.integral_map.infer(
             observation.predictor.instrument, streams=streams, inference=inference
         )
         return integral_witness_objective(
@@ -791,10 +790,7 @@ class FixedMeanVarianceModel(Model):
 
     variance_offset: LearnableParameter[JaxRealArray]  # scalar b
     variance_slope: LearnableParameter[JaxRealArray]  # scalar c
-    integral_witness_map: IntegralWitnessMap
-    proportional_witness_map: ProportionalWitnessMap
-    witness_multiplier: WitnessMultiplierParameter  # scalar
-    damping_weight: FixedParameter[JaxRealArray]  # scalar
+    witnesses: Witnesses
     effect: float = eqx.field(static=True)
     purify: bool = eqx.field(static=True)
 
@@ -811,20 +807,14 @@ class FixedMeanVarianceModel(Model):
         return cls(
             variance_offset=LearnableParameter(jnp.asarray(UNIT_SOFTPLUS_RAW)),
             variance_slope=LearnableParameter(jnp.zeros(())),
-            integral_witness_map=IntegralWitnessMap.create(
+            witnesses=Witnesses.create(
                 1,
                 instrument_features=1,
-                hidden_features=mismatch_settings.integral_witness_hidden_features,
+                integral_hidden_features=mismatch_settings.integral_witness_hidden_features,
+                proportional_hidden_features=mismatch_settings.proportional_witness_hidden_features,
+                damping_weight=mismatch_settings.damping_weight,
                 streams=streams,
             ),
-            proportional_witness_map=ProportionalWitnessMap.create(
-                1,
-                instrument_features=1,
-                hidden_features=mismatch_settings.proportional_witness_hidden_features,
-                streams=streams,
-            ),
-            witness_multiplier=WitnessMultiplierParameter(jnp.zeros(())),
-            damping_weight=FixedParameter(jnp.asarray(mismatch_settings.damping_weight)),
             effect=effect,
             purify=purify,
         )
@@ -850,18 +840,16 @@ class FixedMeanVarianceModel(Model):
         target = jax.lax.stop_gradient(observation.target_observation.to_variance_parametrization())
         loss = jnp.sum(target.cross_entropy(prediction))
         if self.purify:
-            instrument = observation.predictor.instrument
+            integral, proportional = self.witnesses.infer(
+                observation.predictor.instrument, streams=streams, inference=inference
+            )
             objectives = witness_objectives(
                 _VARIANCE_ONLY * witness_residuals(target, prediction),
-                integral_witness=_VARIANCE_ONLY
-                * self.integral_witness_map.infer(instrument, streams=streams, inference=inference),
-                proportional_witness=_VARIANCE_ONLY
-                * self.proportional_witness_map.infer(
-                    instrument, streams=streams, inference=inference
-                ),
+                integral_witness=_VARIANCE_ONLY * integral,
+                proportional_witness=_VARIANCE_ONLY * proportional,
                 gain=None,
-                multiplier=self.witness_multiplier.value,
-                damping_weight=self.damping_weight.value,
+                multiplier=self.witnesses.multiplier.value,
+                damping_weight=self.witnesses.damping_weight.value,
             )
             loss += objectives.loss
         return ModelResult(
@@ -1257,6 +1245,9 @@ class EndogenousGainModel(Model):
             [observation.predictor.instrument, observation.gain.instrument]
         )
         prediction = self.prediction(observation.predictor.observation)
+        integral_witness, proportional_witness = self.mismatch.witnesses.infer(
+            instruments, streams=streams, inference=inference
+        )
         return ModelResult(
             loss=outputs.loss,
             configurations=frozendict(
@@ -1264,12 +1255,8 @@ class EndogenousGainModel(Model):
                     _TARGET_NODE: GainPredictionConfiguration(
                         predicted_mean=prediction.mean[0],
                         predicted_variance=prediction.variance[0],
-                        integral_witness=self.mismatch.integral_witness_map.infer(
-                            instruments, streams=streams, inference=inference
-                        )[0],
-                        proportional_witness=self.mismatch.proportional_witness_map.infer(
-                            instruments, streams=streams, inference=inference
-                        )[0],
+                        integral_witness=integral_witness[0],
+                        proportional_witness=proportional_witness[0],
                     )
                 }
             ),

@@ -63,10 +63,10 @@ def test_mismatch_loss_sums_prediction_and_witness_objectives(
     assert jnp.allclose(
         outputs.loss,
         outputs.reconstruction_loss
-        + outputs.confounding_objective
-        - outputs.integral_witness_objective
-        - outputs.proportional_witness_objective
-        + outputs.witness_norm_objective,
+        + outputs.objectives.confounding_objective
+        - outputs.objectives.integral_witness_objective
+        - outputs.objectives.proportional_witness_objective
+        + outputs.objectives.witness_norm_objective,
     )
 
 
@@ -105,12 +105,12 @@ def test_reconstruction_loss_trains_prediction_map(streams: Mapping[str, RngStre
     assert jnp.any(jnp.abs(grads.prediction_map.layers[-1].weight.value) > 0)
 
 
-_WITNESS_MAPS = ("integral_witness_map", "proportional_witness_map")
+_WITNESS_MAPS = ("integral_map", "proportional_map")
 _WITNESS_OBJECTIVES = ("integral_witness_objective", "proportional_witness_objective")
 
 
 def _last_weight(m: Mismatch, name: str) -> JaxRealArray:
-    return getattr(m, name).perceptron.layers[-1].weight.value
+    return getattr(m.witnesses, name).perceptron.layers[-1].weight.value
 
 
 @pytest.mark.parametrize("witness_map", _WITNESS_MAPS)
@@ -139,7 +139,8 @@ def test_witness_objectives_do_not_train_prediction_map(
     inputs = _inputs(n)
 
     def loss_fn(m: Mismatch) -> jnp.ndarray:
-        return getattr(m.step(**inputs, streams=streams, inference=True), witness_objective)
+        outputs = m.step(**inputs, streams=streams, inference=True)
+        return getattr(outputs.objectives, witness_objective)
 
     grads = eqx.filter_grad(loss_fn)(mismatch)
     assert jnp.allclose(grads.prediction_map.layers[-1].weight.value, 0.0)
@@ -156,13 +157,14 @@ def test_each_witness_objective_trains_only_its_witness_map(
     inputs = _inputs(n)
     # Give the proportional witness a nonzero output so both objectives have witness gradients.
     mismatch = eqx.tree_at(
-        lambda m: m.proportional_witness_map.perceptron.layers[-1].bias.value,
+        lambda m: m.witnesses.proportional_map.perceptron.layers[-1].bias.value,
         mismatch,
         jnp.full(2 * n, 0.3),
     )
 
     def loss_fn(m: Mismatch) -> jnp.ndarray:
-        return getattr(m.step(**inputs, streams=streams, inference=True), witness_objective)
+        outputs = m.step(**inputs, streams=streams, inference=True)
+        return getattr(outputs.objectives, witness_objective)
 
     grads = eqx.filter_grad(loss_fn)(mismatch)
     (other_map,) = (name for name in _WITNESS_MAPS if name != witness_map)

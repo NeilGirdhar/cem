@@ -9,7 +9,9 @@ import jax.numpy as jnp
 from efax import NormalNP, NormalVP
 from tjax import JaxRealArray, RngStream
 
+from cem.framework.graph import FixedParameter
 from cem.perceptron.mlp import MLP
+from cem.sip.parameters import WitnessMultiplierParameter
 
 
 class _InstrumentPerceptron(eqx.Module):
@@ -245,6 +247,95 @@ def witness_objectives(
         ),
         witness_norm_objective=witness_norm_objective(integral_witness, gain, multiplier),
     )
+
+
+class Witnesses(eqx.Module):
+    """The integral and proportional witnesses that test one prediction's residuals.
+
+    A nonnegative multiplier bounds the integral witness's norm, and a fixed damping weight scales
+    the proportional objective within the confounding objective. The mismatch and TD-error circuits
+    each hold one. See `sip-confounding-witness` and `sip-proportional-witness` in the thesis.
+    """
+
+    integral_map: IntegralWitnessMap
+    proportional_map: ProportionalWitnessMap
+    multiplier: WitnessMultiplierParameter  # scalar
+    damping_weight: FixedParameter[JaxRealArray]  # scalar
+
+    @classmethod
+    def create(
+        cls,
+        n: int,
+        *,
+        instrument_features: int,
+        integral_hidden_features: int | tuple[int, ...],
+        proportional_hidden_features: int | tuple[int, ...],
+        damping_weight: float,
+        streams: Mapping[str, RngStream],
+    ) -> Self:
+        """Build witnesses for `n` channels from `instrument_features` instruments.
+
+        The multiplier starts at zero, so the norm bound is inactive until the witness exceeds it.
+        """
+        return cls(
+            integral_map=IntegralWitnessMap.create(
+                n,
+                instrument_features=instrument_features,
+                hidden_features=integral_hidden_features,
+                streams=streams,
+            ),
+            proportional_map=ProportionalWitnessMap.create(
+                n,
+                instrument_features=instrument_features,
+                hidden_features=proportional_hidden_features,
+                streams=streams,
+            ),
+            multiplier=WitnessMultiplierParameter(jnp.zeros(())),
+            damping_weight=FixedParameter(jnp.asarray(damping_weight, dtype=jnp.float64)),
+        )
+
+    def infer(
+        self,
+        instruments: NormalNP,
+        *,
+        streams: Mapping[str, RngStream],
+        inference: bool,
+    ) -> tuple[JaxRealArray, JaxRealArray]:
+        """Return the integral and proportional witnesses, each shape (n, 2)."""
+        return (
+            self.integral_map.infer(instruments, streams=streams, inference=inference),
+            self.proportional_map.infer(instruments, streams=streams, inference=inference),
+        )
+
+    def objectives(
+        self,
+        residuals: JaxRealArray,
+        instruments: NormalNP,
+        *,
+        gain: JaxRealArray | None,
+        streams: Mapping[str, RngStream],
+        inference: bool,
+    ) -> WitnessObjectives:
+        """Evaluate both witnesses on the instruments and score the residuals against them.
+
+        See `witness_objectives`.
+
+        Args:
+            residuals: The mean and variance residuals, shape (n, 2).
+            instruments: The instruments the witnesses read.
+            gain: The gain observation, shape (n,), held fixed, or None for unit gain.
+            streams: The random streams for the witness maps.
+            inference: Whether the maps run in inference mode.
+        """
+        integral, proportional = self.infer(instruments, streams=streams, inference=inference)
+        return witness_objectives(
+            residuals,
+            integral_witness=integral,
+            proportional_witness=proportional,
+            gain=gain,
+            multiplier=self.multiplier.value,
+            damping_weight=self.damping_weight.value,
+        )
 
 
 def _gain_weights(gain: JaxRealArray | None) -> JaxRealArray | float:

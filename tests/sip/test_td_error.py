@@ -150,21 +150,21 @@ def test_uncertainty_loss_trains_prediction_map(
     assert jnp.any(jnp.abs(grads.prediction_map.layers[-1].weight.value) > 0)
 
 
-_WITNESS_MAPS = ("integral_witness_map", "proportional_witness_map")
+_WITNESS_MAPS = ("integral_map", "proportional_map")
 _WITNESS_LOSSES = ("integral_witness_objective", "proportional_witness_objective")
 
 
 def _last_weight(m: TDError, name: str) -> JaxRealArray:
-    return getattr(m, name).perceptron.layers[-1].weight.value
+    return getattr(m.witnesses, name).perceptron.layers[-1].weight.value
 
 
 def _output_gradients(td: TDError, name: str, streams: Mapping[str, RngStream]) -> TDError:
-    """Return the gradients of one TD-error output with respect to the circuit."""
+    """Return the gradients of one witness-related objective with respect to the circuit."""
     state = eqx.nn.State(td)
 
     def output(m: TDError) -> JaxRealArray:
         _, out = m.step(**_inputs(2), state=state, streams=streams, inference=True)
-        return getattr(out, name)
+        return getattr(out.objectives, name)
 
     return eqx.filter_grad(output)(td)
 

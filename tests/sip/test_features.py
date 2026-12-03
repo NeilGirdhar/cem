@@ -302,7 +302,7 @@ def test_recruiter_feature_witness_input_omits_gain(
     mismatch = feature.feature.mismatch
     # predictor_features=2 → witness input dim = 2 * 2 (no gain concat).
     expected_input_dim = 2 * 2
-    for witness_map in (mismatch.integral_witness_map, mismatch.proportional_witness_map):
+    for witness_map in (mismatch.witnesses.integral_map, mismatch.witnesses.proportional_map):
         first_layer = witness_map.perceptron.layers[0]
         assert first_layer.weight.value.shape[-1] == expected_input_dim
 

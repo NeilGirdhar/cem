@@ -13,14 +13,8 @@ from cem.framework.graph import FixedParameter
 from cem.npn.gaussian import GaussianNeuralProjection
 from cem.sip.losses import SIPLossOutputs
 from cem.sip.messages import InstrumentedMessage, variance_from_precision
-from cem.sip.parameters import WitnessMultiplierParameter
 from cem.sip.settings import TDSettings
-from cem.sip.witness import (
-    IntegralWitnessMap,
-    ProportionalWitnessMap,
-    witness_objectives,
-    witness_residuals,
-)
+from cem.sip.witness import Witnesses, WitnessObjectives, witness_residuals
 
 
 class TDTraces(eqx.Module):
@@ -38,11 +32,13 @@ class TDErrorOutputs(SIPLossOutputs):
 
     advantage: JaxRealArray  # shape (n,); outgoing TD-error mean signal
     reconstruction_loss: JaxRealArray  # scalar
-    confounding_objective: JaxRealArray  # scalar
     uncertainty_loss: JaxRealArray  # scalar
-    integral_witness_objective: JaxRealArray  # scalar
-    proportional_witness_objective: JaxRealArray  # scalar
-    witness_norm_objective: JaxRealArray  # scalar
+    objectives: WitnessObjectives
+
+    @property
+    def confounding_objective(self) -> JaxRealArray:
+        """The confounding objective, which the delayed prediction descends."""
+        return self.objectives.confounding_objective
 
 
 class _Moments(eqx.Module):
@@ -59,11 +55,8 @@ class TDError(eqx.Module):
     """
 
     prediction_map: GaussianNeuralProjection
-    integral_witness_map: IntegralWitnessMap
-    proportional_witness_map: ProportionalWitnessMap
-    witness_multiplier: WitnessMultiplierParameter  # scalar
+    witnesses: Witnesses
     discount: FixedParameter[JaxRealArray]  # scalar
-    damping_weight: FixedParameter[JaxRealArray]  # scalar
     delay_index: eqx.nn.StateIndex[TDTraces]
 
     @classmethod
@@ -82,23 +75,15 @@ class TDError(eqx.Module):
                 hidden_features=td_settings.prediction_hidden_features,
                 streams=streams,
             ),
-            integral_witness_map=IntegralWitnessMap.create(
+            witnesses=Witnesses.create(
                 n,
                 instrument_features=predictor_features,
-                hidden_features=td_settings.integral_witness_hidden_features,
+                integral_hidden_features=td_settings.integral_witness_hidden_features,
+                proportional_hidden_features=td_settings.proportional_witness_hidden_features,
+                damping_weight=td_settings.damping_weight,
                 streams=streams,
             ),
-            proportional_witness_map=ProportionalWitnessMap.create(
-                n,
-                instrument_features=predictor_features,
-                hidden_features=td_settings.proportional_witness_hidden_features,
-                streams=streams,
-            ),
-            witness_multiplier=WitnessMultiplierParameter(jnp.zeros(())),
             discount=FixedParameter(jnp.asarray(td_settings.discount, dtype=jnp.float64)),
-            damping_weight=FixedParameter(
-                jnp.asarray(td_settings.damping_weight, dtype=jnp.float64)
-            ),
             delay_index=eqx.nn.StateIndex(TDTraces.initial(predictor_features)),
         )
 
@@ -128,17 +113,8 @@ class TDError(eqx.Module):
 
         reconstruction_loss = _reconstruction_loss(moments)
         uncertainty_loss = jnp.sum(moments.delayed.variance)
-        objectives = witness_objectives(
-            residuals,
-            integral_witness=self.integral_witness_map.infer(
-                delayed_instruments, streams=streams, inference=inference
-            ),
-            proportional_witness=self.proportional_witness_map.infer(
-                delayed_instruments, streams=streams, inference=inference
-            ),
-            gain=None,
-            multiplier=self.witness_multiplier.value,
-            damping_weight=self.damping_weight.value,
+        objectives = self.witnesses.objectives(
+            residuals, delayed_instruments, gain=None, streams=streams, inference=inference
         )
 
         advantage = moments.bootstrap.mean - moments.delayed.mean
@@ -148,11 +124,8 @@ class TDError(eqx.Module):
         return new_state, TDErrorOutputs(
             advantage=advantage,
             reconstruction_loss=reconstruction_loss,
-            confounding_objective=objectives.confounding_objective,
             uncertainty_loss=uncertainty_loss,
-            integral_witness_objective=objectives.integral_witness_objective,
-            proportional_witness_objective=objectives.proportional_witness_objective,
-            witness_norm_objective=objectives.witness_norm_objective,
+            objectives=objectives,
             loss=reconstruction_loss + uncertainty_loss + objectives.loss,
         )
 

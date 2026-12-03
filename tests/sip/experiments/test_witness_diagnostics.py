@@ -88,12 +88,12 @@ def test_dropping_the_integral_term_changes_only_the_prediction_update() -> None
         tree.map(jnp.allclose, gradients[True, True].mismatch.prediction_map, reconstruction)
     )
     # The integral witness still trains on its own loss.
-    assert not _all_zero(proportional_only.integral_witness_map)
+    assert not _all_zero(proportional_only.witnesses.integral_map)
     assert tree.all(
         tree.map(
             jnp.allclose,
-            proportional_only.integral_witness_map,
-            gradients[True, True].mismatch.integral_witness_map,
+            proportional_only.witnesses.integral_map,
+            gradients[True, True].mismatch.witnesses.integral_map,
         )
     )
 
@@ -114,7 +114,7 @@ def test_fixed_mean_variance_model_purifies_only_the_variance() -> None:
 
     gradient = _gradient(model, observation)
     assert gradient.variance_slope.value != 0
-    for witness_map in (gradient.integral_witness_map, gradient.proportional_witness_map):
+    for witness_map in (gradient.witnesses.integral_map, gradient.witnesses.proportional_map):
         # The output rows hold each channel's mean and variance coordinates in turn.
         mean_row, variance_row = witness_map.perceptron.layers[-1].weight.value
         assert jnp.all(mean_row == 0)
@@ -122,8 +122,7 @@ def test_fixed_mean_variance_model_purifies_only_the_variance() -> None:
 
     reconstruction = _gradient(replace(model, purify=False), observation)
     assert reconstruction.variance_slope.value != 0
-    assert _all_zero(reconstruction.integral_witness_map)
-    assert _all_zero(reconstruction.proportional_witness_map)
+    assert _all_zero(reconstruction.witnesses)
 
 
 def test_observational_reference_matches_its_closed_form() -> None:
