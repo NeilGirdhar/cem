@@ -11,6 +11,7 @@ from tjax import JaxRealArray, RngStream
 
 from cem.framework.graph import FixedParameter
 from cem.perceptron.mlp import MLP
+from cem.sip.gain import gain_gated
 from cem.sip.parameters import WitnessMultiplierParameter
 from cem.sip.settings import PurificationSettings
 
@@ -140,7 +141,7 @@ def integral_witness_objective(
         witness: The integral witness, shape (n, 2).
         gain: The gain observation, shape (n,), held fixed, or None.
     """
-    return jnp.sum(_gain_weights(gain) * residuals * witness)
+    return jnp.sum(gain_gated(residuals * witness, gain))
 
 
 def proportional_witness_objective(
@@ -158,7 +159,7 @@ def proportional_witness_objective(
         witness: The proportional witness, shape (n, 2).
         gain: The gain observation, shape (n,), held fixed, or None.
     """
-    return jnp.sum(_gain_weights(gain) * (witness * residuals - 0.5 * jnp.square(witness)))
+    return jnp.sum(gain_gated(witness * residuals - 0.5 * jnp.square(witness), gain))
 
 
 def witness_norm_objective(
@@ -177,13 +178,8 @@ def witness_norm_objective(
         gain: The gain observation, shape (n,), held fixed, or None.
         multiplier: The witness multiplier, a nonnegative scalar.
     """
-    if gain is None:
-        squared_norm = jnp.sum(jnp.square(witness))
-        norm_bound = 1.0
-    else:
-        gain = jax.lax.stop_gradient(gain)
-        squared_norm = jnp.sum(gain[:, None] * jnp.square(witness))
-        norm_bound = jnp.mean(gain)
+    squared_norm = jnp.sum(gain_gated(jnp.square(witness), gain))
+    norm_bound = 1.0 if gain is None else jnp.mean(jax.lax.stop_gradient(gain))
     excess = squared_norm - norm_bound
     fixed_multiplier = jax.lax.stop_gradient(multiplier)
     return fixed_multiplier * excess - multiplier * jax.lax.stop_gradient(excess)
@@ -336,8 +332,3 @@ class Witnesses(eqx.Module):
             multiplier=self.multiplier.value,
             damping_weight=self.damping_weight.value,
         )
-
-
-def _gain_weights(gain: JaxRealArray | None) -> JaxRealArray | float:
-    """Return the fixed gain repeated across each channel's two residual coordinates."""
-    return 1.0 if gain is None else jax.lax.stop_gradient(gain)[:, None]

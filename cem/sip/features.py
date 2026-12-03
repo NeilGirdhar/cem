@@ -243,13 +243,7 @@ class SensationInputFeature(eqx.Module):
         local_variance = jnp.zeros_like(inherited_instrument.mean())
 
         gain_mean = None if gain is None else gain.observation.mean()
-        if gain_mean is None:
-            out_observation = observation
-            out_instrument = inherited_instrument
-        else:
-            # See `evidence-scaling-link` in the thesis.
-            out_observation = observation.scale_evidence(gain_mean)
-            out_instrument = inherited_instrument.scale_evidence(gain_mean)
+        message = InstrumentedMessage(observation, inherited_instrument).scale_evidence(gain_mean)
 
         mismatch_outputs = self.mismatch.step(
             raw_observation=observation,
@@ -259,7 +253,6 @@ class SensationInputFeature(eqx.Module):
             streams=streams,
             inference=inference,
         )
-        message = InstrumentedMessage(observation=out_observation, instrument=out_instrument)
         state = state.set(self.last_message_index, message)
         return state, SIPFeatureOutputs(
             message=message,

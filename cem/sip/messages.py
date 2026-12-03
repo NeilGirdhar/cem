@@ -26,6 +26,18 @@ class InstrumentedMessage(eqx.Module):
     observation: NormalNP
     instrument: NormalNP
 
+    def scale_evidence(self, gain: JaxRealArray | None) -> InstrumentedMessage:
+        """Scale the evidence of both halves by each channel's gain, or keep it without a gain.
+
+        See `evidence-scaling-link` in the thesis.
+        """
+        if gain is None:
+            return self
+        return InstrumentedMessage(
+            observation=self.observation.scale_evidence(gain),
+            instrument=self.instrument.scale_evidence(gain),
+        )
+
     @classmethod
     def standard(cls, size: int) -> InstrumentedMessage:
         """Standard normal on both halves: mean 0, precision 1."""

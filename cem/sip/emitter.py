@@ -119,13 +119,9 @@ class Emitter(eqx.Module):
             noised_instrument = inherited_instrument
 
         gain = None if gain_observation is None else gain_observation.mean()
-        if gain is None:
-            observation = noised_raw_observation
-            instrument = noised_instrument
-        else:
-            # See `evidence-scaling-link` in the thesis.
-            observation = noised_raw_observation.scale_evidence(gain)
-            instrument = noised_instrument.scale_evidence(gain)
+        message = InstrumentedMessage(noised_raw_observation, noised_instrument).scale_evidence(
+            gain
+        )
 
         credit_emission = self.credit.emit(
             gain=gain,
@@ -150,7 +146,7 @@ class Emitter(eqx.Module):
             inherited_instrument, raw_observation, gain
         ) + desired_variance_loss(log_desired_variance, raw_observation, gain)
         return EmitterEmission(
-            message=InstrumentedMessage(observation, instrument),
+            message=message,
             raw_observation=raw_observation,
             noised_instrument=noised_instrument,
             local_variance=local_variance,

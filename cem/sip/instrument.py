@@ -6,6 +6,7 @@ from efax import NormalNP
 from tjax import JaxRealArray
 
 from cem.npn.gaussian import GaussianNeuralProjection
+from cem.sip.gain import gain_gated
 
 
 def inherit_instrument(
@@ -39,9 +40,7 @@ def instrument_loss(
     cross_entropy = (
         jax.lax.stop_gradient(raw_observation).to_exp().cross_entropy(inherited_instrument)
     )
-    if gain is not None:
-        cross_entropy = jax.lax.stop_gradient(gain) * cross_entropy
-    return jnp.sum(cross_entropy)
+    return jnp.sum(gain_gated(cross_entropy, gain))
 
 
 def desired_variance_loss(
@@ -65,6 +64,4 @@ def desired_variance_loss(
     """
     raw_variance = jax.lax.stop_gradient(raw_observation).to_variance_parametrization().variance
     loss = 0.5 * (log_desired_variance + raw_variance * jnp.exp(-log_desired_variance))
-    if gain is not None:
-        loss = jax.lax.stop_gradient(gain) * loss
-    return jnp.sum(loss)
+    return jnp.sum(gain_gated(loss, gain))

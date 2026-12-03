@@ -10,6 +10,7 @@ from efax import NormalNP, NormalPP, NormalVP, parameter_concat
 from tjax import JaxRealArray, RngStream
 
 from cem.npn.gaussian import GaussianNeuralProjection
+from cem.sip.gain import gain_gated
 from cem.sip.losses import SIPLossOutputs
 from cem.sip.messages import InstrumentedMessage
 from cem.sip.settings import MismatchSettings
@@ -141,32 +142,24 @@ class Mismatch(eqx.Module):
         raw = raw_observation.to_variance_parametrization()
         target = NormalVP(raw.mean, raw.variance + local_variance)
         prediction = self.prediction_map.infer(jax.lax.stop_gradient(predictor_observations))
-        gain = None if gain_observation is None else gain_observation.mean()
         return _Moments(
             target=jax.lax.stop_gradient(target),
             prediction=prediction.to_variance_parametrization(),
-            gain=None if gain is None else jax.lax.stop_gradient(gain),
+            gain=None
+            if gain_observation is None
+            else jax.lax.stop_gradient(gain_observation.mean()),
         )
 
 
 def _reconstruction_and_mismatch(moments: _Moments) -> _Reconstruction:
     target, prediction = moments.target, moments.prediction
     mean_residual = target.mean - prediction.mean
-    reconstruction_density = target.cross_entropy(prediction)
-    channel_reconstruction_losses = (
-        reconstruction_density if moments.gain is None else moments.gain * reconstruction_density
-    )
-    reconstruction_loss = jnp.sum(channel_reconstruction_losses)
+    reconstruction_loss = jnp.sum(gain_gated(target.cross_entropy(prediction), moments.gain))
 
     # The target's root-mean-square deviation about the predicted mean.
     target_deviation = jnp.sqrt(target.variance + jnp.square(mean_residual))
     deviation_residual = target_deviation - jnp.sqrt(prediction.variance)
     mismatch_pair = jnp.stack([mean_residual, deviation_residual], axis=-1)
-    mismatch_flat = _scale_rows(mismatch_pair, moments.gain).reshape(-1)
+    mismatch_flat = gain_gated(mismatch_pair, moments.gain).reshape(-1)
     mismatch_message = NormalPP(mismatch_flat, jnp.ones_like(mismatch_flat)).to_nat()
     return _Reconstruction(loss=reconstruction_loss, mismatch=mismatch_message)
-
-
-def _scale_rows(x: JaxRealArray, gain: JaxRealArray | None) -> JaxRealArray:
-    """Return `x` scaled per-channel by `gain` (shape (n,)), or unchanged if gain is None."""
-    return x if gain is None else gain[:, None] * x
