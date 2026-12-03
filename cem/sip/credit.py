@@ -1,12 +1,13 @@
 """Training signals for an emitter’s observation projection."""
 
+from collections.abc import Mapping
 from typing import Self
 
 import equinox as eqx
 import jax.numpy as jnp
 from efax import NormalNP
 from jax.lax import stop_gradient
-from tjax import JaxRealArray
+from tjax import JaxRealArray, RngStream
 from tjax.filtering import DelayLine, StagedFilter
 
 from cem.framework.graph import FixedParameter
@@ -134,6 +135,26 @@ class Credit(eqx.Module):
 
     @classmethod
     def create(
+        cls,
+        n: int,
+        *,
+        substrate_features: int,
+        streams: Mapping[str, RngStream],
+    ) -> Self:
+        """Build a credit circuit for `n` channels whose maps read a substrate of the given width.
+
+        See `from_maps`.
+        """
+
+        def substrate_map(out_features: int) -> GaussianNeuralProjection:
+            return GaussianNeuralProjection.create(
+                in_features=substrate_features, out_features=out_features, streams=streams
+            )
+
+        return cls.from_maps(substrate_map(1), substrate_map(3 * n))
+
+    @classmethod
+    def from_maps(
         cls,
         goal_baseline_map: GaussianNeuralProjection,
         goal_moment_map: GaussianNeuralProjection,

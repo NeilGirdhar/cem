@@ -7,8 +7,6 @@ from efax import NormalNP
 from jax import tree
 from tjax import RngStream
 
-from cem.npn.gaussian import GaussianNeuralProjection
-from cem.sip.credit import Credit
 from cem.sip.emitter import Emitter, EmitterOutputs, ObservationCoordinates
 from cem.sip.messages import InstrumentedMessage
 
@@ -23,28 +21,12 @@ def _emitter(
     controllable: bool,
     streams: Mapping[str, RngStream],
 ) -> Emitter:
-    observation_map = GaussianNeuralProjection.create(
-        in_features=content_dim, out_features=n, hidden_features=(), streams=streams
-    )
-    instrument_map = GaussianNeuralProjection.create(
-        in_features=instrument_dim, out_features=n, hidden_features=(), streams=streams
-    )
-
-    def substrate_map(out_features: int) -> GaussianNeuralProjection:
-        return GaussianNeuralProjection.create(
-            in_features=instrument_dim,
-            out_features=out_features,
-            hidden_features=(),
-            streams=streams,
-        )
-
-    credit = Credit.create(substrate_map(1), substrate_map(3 * n))
     return Emitter.create(
-        observation_map=observation_map,
-        instrument_map=instrument_map,
-        desired_variance_map=substrate_map(n),
-        credit=credit,
+        n,
+        observation_content_features=content_dim,
+        predictor_features=instrument_dim,
         controllable=controllable,
+        streams=streams,
     )
 
 

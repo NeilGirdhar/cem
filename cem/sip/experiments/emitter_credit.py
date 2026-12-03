@@ -247,8 +247,8 @@ class DirectCreditModel(Model):
 
     def emitter(self) -> Emitter:
         """Assemble a controllable emitter from the maps."""
-        credit = Credit.create(self.goal_baseline_map, self.goal_moment_map)
-        return Emitter.create(
+        credit = Credit.from_maps(self.goal_baseline_map, self.goal_moment_map)
+        return Emitter.from_maps(
             observation_map=self.observation_map,
             instrument_map=self.instrument_map,
             desired_variance_map=self.desired_variance_map,
@@ -610,8 +610,8 @@ class InheritedCreditModel(Model):
 
     def emitter(self) -> Emitter:
         """Assemble a non-controllable emitter from the maps."""
-        credit = Credit.create(self.goal_baseline_map, self.goal_moment_map)
-        return Emitter.create(
+        credit = Credit.from_maps(self.goal_baseline_map, self.goal_moment_map)
+        return Emitter.from_maps(
             observation_map=self.observation_map,
             instrument_map=self.instrument_map,
             desired_variance_map=self.desired_variance_map,

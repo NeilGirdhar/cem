@@ -1,5 +1,6 @@
 """SIP emitter circuit: observation map, instrument map, noise top-up, gain."""
 
+from collections.abc import Mapping
 from typing import Self
 
 import equinox as eqx
@@ -8,7 +9,7 @@ import jax.numpy as jnp
 import jax.random as jr
 from efax import NormalNP, NormalPP
 from jax.lax import stop_gradient
-from tjax import JaxRealArray, KeyArray
+from tjax import JaxRealArray, KeyArray, RngStream
 
 from cem.framework.graph import CotangentTraining
 from cem.npn.gaussian import GaussianNeuralProjection
@@ -200,6 +201,39 @@ class Emitter(eqx.Module):
 
     @classmethod
     def create(
+        cls,
+        n: int,
+        *,
+        observation_content_features: int,
+        predictor_features: int,
+        controllable: bool,
+        streams: Mapping[str, RngStream],
+    ) -> Self:
+        """Build an emitter for `n` channels.
+
+        The observation map reads the observation content. The instrument and desired variance maps
+        read the predictor's instruments, and the credit maps read its substrate, which has the
+        predictor's width. See `from_maps` and `Credit.create`.
+        """
+
+        def projection(in_features: int) -> GaussianNeuralProjection:
+            return GaussianNeuralProjection.create(
+                in_features=in_features, out_features=n, streams=streams
+            )
+
+        observation_map = projection(observation_content_features)
+        instrument_map = projection(predictor_features)
+        desired_variance_map = projection(predictor_features)
+        return cls.from_maps(
+            observation_map,
+            instrument_map,
+            Credit.create(n, substrate_features=predictor_features, streams=streams),
+            desired_variance_map=desired_variance_map,
+            controllable=controllable,
+        )
+
+    @classmethod
+    def from_maps(
         cls,
         observation_map: GaussianNeuralProjection,
         instrument_map: GaussianNeuralProjection,

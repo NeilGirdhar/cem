@@ -12,7 +12,6 @@ from efax import NormalNP
 from tjax import JaxRealArray, KeyArray, RngStream
 
 from cem.npn.gaussian import GaussianNeuralProjection
-from cem.sip.credit import Credit
 from cem.sip.emitter import Emitter, EmitterEmission
 from cem.sip.instrument import inherit_instrument, instrument_loss
 from cem.sip.losses import SIPLossOutputs
@@ -65,20 +64,12 @@ class SIPFeature(eqx.Module):
         prediction, the instrument, and the substrate that the credit baselines read. The gain
         width controls whether the witnesses also receive a gain instrument.
         """
-        observation_map = GaussianNeuralProjection.create(
-            in_features=sizes.observation_content, out_features=n, streams=streams
-        )
-        instrument_map = GaussianNeuralProjection.create(
-            in_features=sizes.predictor, out_features=n, streams=streams
-        )
         emitter = Emitter.create(
-            observation_map=observation_map,
-            instrument_map=instrument_map,
-            desired_variance_map=GaussianNeuralProjection.create(
-                in_features=sizes.predictor, out_features=n, streams=streams
-            ),
-            credit=_credit(sizes.predictor, n, streams),
+            n,
+            observation_content_features=sizes.observation_content,
+            predictor_features=sizes.predictor,
             controllable=controllable,
+            streams=streams,
         )
         mismatch_circuit = Mismatch.create(
             n,
@@ -361,23 +352,14 @@ class ProspectFeature(eqx.Module):
         predictor_features: int,
         streams: Mapping[str, RngStream],
     ) -> Self:
-        observation_map = GaussianNeuralProjection.create(
-            in_features=observation_content_features, out_features=n, streams=streams
-        )
-        instrument_map = GaussianNeuralProjection.create(
-            in_features=predictor_features, out_features=n, streams=streams
-        )
-        emitter = Emitter.create(
-            observation_map=observation_map,
-            instrument_map=instrument_map,
-            desired_variance_map=GaussianNeuralProjection.create(
-                in_features=predictor_features, out_features=n, streams=streams
-            ),
-            credit=_credit(predictor_features, n, streams),
-            controllable=False,
-        )
         return cls(
-            emitter=emitter,
+            emitter=Emitter.create(
+                n,
+                observation_content_features=observation_content_features,
+                predictor_features=predictor_features,
+                controllable=False,
+                streams=streams,
+            ),
             last_message_index=eqx.nn.StateIndex(InstrumentedMessage.initial(n)),
         )
 
@@ -494,18 +476,3 @@ class TDFeature(eqx.Module):
             uncertainty_loss=td_outputs.uncertainty_loss,
             loss=td_outputs.loss,
         )
-
-
-def _credit(substrate_features: int, channels: int, streams: Mapping[str, RngStream]) -> Credit:
-    """Build a credit circuit whose maps read a substrate of the given width.
-
-    The goal baseline map emits one component, and the goal moment map emits a linear moment, a
-    quadratic moment, and an expected total variance per channel.
-    """
-
-    def substrate_map(out_features: int) -> GaussianNeuralProjection:
-        return GaussianNeuralProjection.create(
-            in_features=substrate_features, out_features=out_features, streams=streams
-        )
-
-    return Credit.create(substrate_map(1), substrate_map(3 * channels))

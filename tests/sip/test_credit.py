@@ -31,10 +31,7 @@ def _baseline_projection(
 
 
 def _credit(substrate_dim: int, streams: Mapping[str, RngStream], *, channels: int = 1) -> Credit:
-    return Credit.create(
-        _baseline_projection(substrate_dim, streams),
-        _baseline_projection(substrate_dim, streams, out_features=3 * channels),
-    )
+    return Credit.create(channels, substrate_features=substrate_dim, streams=streams)
 
 
 def _predictor(observation_mean: float, instrument_mean: float) -> InstrumentedMessage:
@@ -390,7 +387,7 @@ def test_goal_offset_moves_per_emission_credit_but_not_the_moment_targets(
     The goal moment map's targets pair the goal with e alone, whose mean is near zero, so the
     offset barely moves them, with no baseline needed.
     """
-    emitter = Emitter.create(
+    emitter = Emitter.from_maps(
         observation_map=_with_affine(_baseline_projection(1, streams), 1.0, 0.0),
         instrument_map=_with_affine(_baseline_projection(1, streams), 1.0, 0.0),
         desired_variance_map=_baseline_projection(1, streams),
