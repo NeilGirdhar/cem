@@ -187,8 +187,10 @@ def _measure_credit(
         shrinkage_credit=pull_back_mean(emission.credit_emission.shrinkage_cotangent),
         observational_credit=goal_residual * pull_back_mean(gain * instrument.precision * value),
         mean_jacobian=pull_back_mean(jnp.ones(1)),
-        credit_map_loss=(credit_outputs.goal_baseline_loss + credit_outputs.goal_moment_loss),
-        instrument_loss=emission.loss,
+        credit_map_loss=credit_outputs.goal_baseline_loss
+        + credit_outputs.goal_moment_loss
+        + emission.credit_emission.total_variance_loss,
+        instrument_loss=emission.variation_loss,
     )
 
 

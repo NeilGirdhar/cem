@@ -138,15 +138,19 @@ def test_non_controllable_passes_through(streams: Mapping[str, RngStream]) -> No
     )
 
 
-def test_goal_credit_reaches_observation_map(streams: Mapping[str, RngStream]) -> None:
-    """The previous emission's credit reaches the observation map, and the goal the moment map.
+def test_credit_applies_at_emission(streams: Mapping[str, RngStream]) -> None:
+    """Each emission's credit reaches the observation map at once, and the goal the moment map.
 
-    The mean, precision, and shrinkage traces apply at unit scale, so the observation map's
-    gradient is their sum and does not depend on the goal. The goal trains the goal baseline and
-    goal moment map, which shape later credit.
+    The mean, precision, and shrinkage drifts apply at unit scale on the step they are emitted, so
+    the observation map's gradient is minus their sum and does not depend on the goal. The goal
+    that follows an emission trains the goal baseline and goal moment map, which shape later
+    credit.
     """
     n = 2
     emitter = _emitter(n, content_dim=1, instrument_dim=n, controllable=False, streams=streams)
+    content = _message(jnp.asarray([0.5]), jnp.ones(1))
+    predictor = _paired(_message(jnp.asarray([0.1, -0.2]), jnp.asarray([1.0, 1.0])))
+    gain_observation = _message(jnp.ones(n), jnp.ones(n))
 
     def step(
         em: Emitter, state: eqx.nn.State, key: KeyArray, goal: float
@@ -154,18 +158,23 @@ def test_goal_credit_reaches_observation_map(streams: Mapping[str, RngStream]) -
         return em.step(
             state,
             key,
-            observation_content=_message(jnp.asarray([0.5]), jnp.ones(1)),
-            predictor=_paired(_message(jnp.asarray([0.1, -0.2]), jnp.asarray([1.0, 1.0]))),
-            gain_observation=_message(jnp.ones(n), jnp.ones(n)),
+            observation_content=content,
+            predictor=predictor,
+            gain_observation=gain_observation,
             goal=jnp.asarray(goal),
         )
 
     state, _ = step(emitter, eqx.nn.State(emitter), jr.key(0), 0.0)
-    lag_filter = emitter.credit.lag_filter.value
-    traces = state.get(emitter.trace_index)
-    credit_trace = sum(
-        lag_filter.value(trace).layers[0].weight.value
-        for trace in (traces.mean, traces.precision, traces.shrinkage)
+    _, emission = emitter.emit(
+        _clone(state),
+        jr.key(1),
+        observation_content=content,
+        predictor=predictor,
+        gain_observation=gain_observation,
+    )
+    credit_drift = sum(
+        drift.layers[0].weight.value
+        for drift in (emission.mean_drift, emission.precision_drift, emission.shrinkage_drift)
     )
 
     def gradients(goal: float) -> Emitter:
@@ -176,9 +185,9 @@ def test_goal_credit_reaches_observation_map(streams: Mapping[str, RngStream]) -
         return eqx.filter_grad(loss_fn)(emitter)
 
     low, high = gradients(0.0), gradients(1.0)
-    assert jnp.any(jnp.abs(credit_trace) > 0)
-    assert jnp.allclose(low.observation_map.layers[0].weight.value, -credit_trace)
-    assert jnp.allclose(high.observation_map.layers[0].weight.value, -credit_trace)
+    assert jnp.any(jnp.abs(credit_drift) > 0)
+    assert jnp.allclose(low.observation_map.layers[0].weight.value, -credit_drift)
+    assert jnp.allclose(high.observation_map.layers[0].weight.value, -credit_drift)
     low_moment, high_moment = (g.credit.goal_moment_map.layers[0].bias.value for g in (low, high))
     assert not jnp.allclose(low_moment, high_moment)
 

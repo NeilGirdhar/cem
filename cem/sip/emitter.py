@@ -34,23 +34,13 @@ type _ObservationProjection = CotangentTraining[
 ]
 
 
-class _ObservationTraces(eqx.Module):
-    """The lag filter's state for the mean, precision, and shrinkage eligibility traces.
-
-    Each follows the observation map's PyTree structure, with the filter's state at each trainable
-    leaf. Their drifts are the cotangents that the mean and precision contributions and the
-    shrinkage cotangent pull back to.
-    """
-
-    mean: GaussianNeuralProjection  # leaves carry the filter's stage axis
-    precision: GaussianNeuralProjection  # leaves carry the filter's stage axis
-    shrinkage: GaussianNeuralProjection  # leaves carry the filter's stage axis
-
-
 class EmitterEmission(SIPLossOutputs):
-    """The outgoing message, the signals used to score it, and the drifts awaiting a goal.
+    """The outgoing message, the signals used to score it, and its credit.
 
-    The loss holds the instrument loss, the one term that does not wait for the goal.
+    The drifts are the parameter cotangents that moment, precision, and shrinkage credit pull back
+    to. `variation_loss` sums the instrument loss and the desired variance loss. The loss holds
+    every term that needs no goal: the variation loss, the three credit terms at unit scale, and
+    the total variance loss.
     """
 
     message: InstrumentedMessage
@@ -60,6 +50,7 @@ class EmitterEmission(SIPLossOutputs):
     mean_drift: GaussianNeuralProjection
     precision_drift: GaussianNeuralProjection
     shrinkage_drift: GaussianNeuralProjection
+    variation_loss: JaxRealArray  # scalar
     credit_emission: CreditEmission
 
 
@@ -81,7 +72,6 @@ class Emitter(eqx.Module):
     """
 
     observation_projection: _ObservationProjection
-    trace_index: eqx.nn.StateIndex[_ObservationTraces]
     instrument_map: GaussianNeuralProjection
     desired_variance_map: GaussianNeuralProjection
     credit: Credit
@@ -100,7 +90,7 @@ class Emitter(eqx.Module):
         predictor: InstrumentedMessage,
         gain_observation: NormalNP | None,
     ) -> tuple[eqx.nn.State, EmitterEmission]:
-        """Emit an instrumented observation and record the drifts that a later goal will credit.
+        """Emit an instrumented observation and apply its credit.
 
         For a controllable emitter, add the same random displacement to the observation and
         its instrument. The fresh noise fills the positive gap between the desired variance and
@@ -111,10 +101,11 @@ class Emitter(eqx.Module):
         Apply gain to the precision of both outgoing messages. With no gain observation, emit
         both at their original precision and use unit gain for credit.
 
-        Every drift is pulled back through the map as it ran, so the goal that arrives later
-        credits this emission's computation. The instrument map reads the predictor's instrument,
-        and credit retains the substrate formed from the predictor's paired observation and
-        instrument.
+        Moment, precision, and shrinkage credit come from the goal moment map's predictions and
+        this emission's own signals, so none waits for the goal. Each is pulled back through the
+        map as it ran and applied now, at unit scale. The instrument map reads the predictor's
+        instrument, and credit retains the substrate formed from the predictor's paired observation
+        and instrument, which the goal that arrives next fits the goal moment map to.
         """
         raw_observation, pullback = self.observation_projection.infer(observation_content)
         inherited_instrument = inherit_instrument(self.instrument_map, predictor.instrument)
@@ -170,6 +161,15 @@ class Emitter(eqx.Module):
                 precision=credit_emission.precision_shrinkage_cotangent,
             ),
         )
+        variation_loss = instrument_loss(
+            inherited_instrument, raw_observation, gain
+        ) + desired_variance_loss(log_desired_variance, raw_observation, gain)
+        unit = jnp.asarray(1.0)
+        credit_loss = (
+            self.observation_projection.get_loss(mean_drift, unit)
+            + self.observation_projection.get_loss(precision_drift, unit)
+            + self.observation_projection.get_loss(shrinkage_drift, unit)
+        )
         return state, EmitterEmission(
             message=InstrumentedMessage(observation, instrument),
             raw_observation=raw_observation,
@@ -178,45 +178,22 @@ class Emitter(eqx.Module):
             mean_drift=mean_drift,
             precision_drift=precision_drift,
             shrinkage_drift=shrinkage_drift,
+            variation_loss=variation_loss,
             credit_emission=credit_emission,
-            loss=instrument_loss(inherited_instrument, raw_observation, gain)
-            + desired_variance_loss(log_desired_variance, raw_observation, gain),
+            loss=variation_loss + credit_loss + credit_emission.total_variance_loss,
         )
 
     def credit_goal(
         self, state: eqx.nn.State, emission: EmitterEmission, goal: JaxRealArray
     ) -> tuple[eqx.nn.State, CreditOutputs, JaxRealArray]:
-        """Credit the arriving goal to the retained emission, then retain this emission.
+        """Fit the goal baseline and goal moments to the retained emission, then retain this one.
 
-        All three traces apply at unit scale: the mean and precision traces record moment and
-        precision credit, which the arriving goal reaches only through the goal moment map. The
-        traces are read before this emission's drifts enter them, so every training signal for an
-        emission arrives with the goal that follows it, and none arrives for an emission whose goal
-        never does. Return the new state, the credit outputs, and the loss, which includes the
-        losses that train the goal baseline and the goal moment map.
+        The arriving goal reaches the observation map only through the goal moment map, which
+        shapes the credit of later emissions. Return the new state, the credit outputs, and the
+        loss, the sum of the goal baseline and goal moment losses.
         """
-        lag_filter = self.credit.lag_filter.value
-        traces = state.get(self.trace_index)
         new_state, credit_outputs = self.credit.credit(state, emission.credit_emission, goal)
-        loss = (
-            self.observation_projection.get_loss(lag_filter.value(traces.mean), jnp.asarray(1.0))
-            + self.observation_projection.get_loss(
-                lag_filter.value(traces.precision), jnp.asarray(1.0)
-            )
-            + self.observation_projection.get_loss(
-                lag_filter.value(traces.shrinkage), jnp.asarray(1.0)
-            )
-            + credit_outputs.goal_baseline_loss
-            + credit_outputs.goal_moment_loss
-        )
-        new_state = new_state.set(
-            self.trace_index,
-            _ObservationTraces(
-                mean=lag_filter.update(traces.mean, emission.mean_drift),
-                precision=lag_filter.update(traces.precision, emission.precision_drift),
-                shrinkage=lag_filter.update(traces.shrinkage, emission.shrinkage_drift),
-            ),
-        )
+        loss = credit_outputs.goal_baseline_loss + credit_outputs.goal_moment_loss
         return new_state, credit_outputs, loss
 
     def step(
@@ -229,7 +206,7 @@ class Emitter(eqx.Module):
         gain_observation: NormalNP | None,
         goal: JaxRealArray,
     ) -> tuple[eqx.nn.State, EmitterOutputs]:
-        """Emit, then credit a goal that is already available at this step.
+        """Emit, then fit the credit maps to a goal that is already available at this step.
 
         See `emit` and `credit_goal`.
         """
@@ -264,12 +241,8 @@ class Emitter(eqx.Module):
         observation_projection: _ObservationProjection = CotangentTraining(
             observation_map, _project_observation
         )
-        empty_trace = credit.lag_filter.value.init(observation_projection.zero_trace())
         return cls(
             observation_projection=observation_projection,
-            trace_index=eqx.nn.StateIndex(
-                _ObservationTraces(mean=empty_trace, precision=empty_trace, shrinkage=empty_trace)
-            ),
             instrument_map=instrument_map,
             desired_variance_map=desired_variance_map,
             credit=credit,

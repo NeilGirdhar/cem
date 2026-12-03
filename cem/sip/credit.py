@@ -45,43 +45,45 @@ class RetainedEmission(eqx.Module):
     The credit circuit passes the whole record through its lag filter, so the goal reads the
     record of the emission one step before it. `weight` is one for every emission, so its filtered
     value is zero when no emission precedes the goal. `linear_experiment` is each channel's
-    instrument mean times its precision, `squared_experiment` its squared instrument mean, and
-    `quadratic_experiment` that square less the expected total variance at the emission's
-    substrate, all before gain. `gain` is each channel's gain. The goal moment fit uses all four.
-    The goal baseline and the goal moment map read `predictor_substrate`.
+    instrument mean times its precision, and `quadratic_experiment` its squared instrument mean
+    less the expected total variance at the emission's substrate, both before gain. `gain` is each
+    channel's gain. The goal moment fit uses all three. The goal baseline and the goal moment map
+    read `predictor_substrate`.
     """
 
     weight: JaxRealArray  # scalar
     linear_experiment: JaxRealArray
-    squared_experiment: JaxRealArray
     quadratic_experiment: JaxRealArray
     gain: JaxRealArray
     predictor_substrate: NormalNP
 
 
 class CreditEmission(eqx.Module):
-    """One emission's credit cotangents and the record its goal will read.
+    """One emission's credit cotangents, its total variance loss, and the record its goal will read.
 
+    None of these needs the goal, so the emitter applies them at emission.
     `moment_contribution` and `precision_contribution` are the raw-mean and raw-precision
-    cotangents of moment and precision credit, which the observation projection pulls back and
-    records. Both come from the goal moment map's gated predictions for this emission's substrate.
+    cotangents of moment and precision credit, which the observation projection pulls back. Both
+    come from the goal moment map's gated predictions for this emission's substrate.
     `shrinkage_cotangent` is shrinkage credit in raw-mean coordinates: the descent cotangent of the
     mean shrinkage loss, whose weight is the emission's gain-weighted raw precision.
     `precision_shrinkage_cotangent` is shrinkage credit in raw-precision coordinates: the descent
     cotangent of the precision shrinkage loss ρ γ (κ - κ₀)² / 2, which pulls the raw precision κ
-    toward a prior κ₀, so precision settles there where no experiment informs it. See
-    `sip-eligibility-traces` in the thesis.
+    toward a prior κ₀, so precision settles there where no experiment informs it.
+    `total_variance_loss` fits the goal moment map's expected total variance, ungated, to this
+    emission's squared instrument mean. See `sip-eligibility-traces` in the thesis.
     """
 
     moment_contribution: JaxRealArray
     precision_contribution: JaxRealArray
     shrinkage_cotangent: JaxRealArray
     precision_shrinkage_cotangent: JaxRealArray
+    total_variance_loss: JaxRealArray  # scalar
     retained: RetainedEmission
 
 
 class CreditOutputs(eqx.Module):
-    """The goal residual and the losses that train the goal baseline and goal moment map.
+    """The goal residual and the losses that fit the goal baseline and the goal moments.
 
     The baseline goal residual forms the goal moment map's targets and is held fixed, so the moment
     fit does not train the baseline.
@@ -93,11 +95,12 @@ class CreditOutputs(eqx.Module):
 
 
 class Credit(eqx.Module):
-    """Assign credit to an emitter's experiments when later goals arrive.
+    """Assign credit to an emitter's experiments and fit the maps that predict the goal.
 
-    Each step has two phases. `emit` records the current emission's credit, and `credit` scores an
-    arriving goal against the emission that the lag filter retains. A circuit whose goal arrives
-    later in the step can run the phases apart. See `sip-credit-circuit` in the thesis.
+    Each step has two phases. `emit` forms the current emission's credit and total variance loss,
+    which need no goal, and `credit` scores an arriving goal against the emission that the lag
+    filter retains, fitting the goal baseline and goal moments. A circuit whose goal arrives later
+    in the step can run the phases apart. See `sip-credit-circuit` in the thesis.
 
     From the retained emission's predictor substrate, the goal baseline predicts the goal, and the
     goal moment map predicts each channel's linear and quadratic goal moments per unit of gain:
@@ -139,16 +142,14 @@ class Credit(eqx.Module):
                 "expected total variance per channel"
             )
             raise ValueError(msg)
-        # Read before it is updated, a one-slot delay line holds the previous step's drift, so each
-        # goal credits only the emission one step before it. See `cotangent-training-link` in the
-        # thesis.
+        # Read before it is updated, a one-slot delay line holds the previous step's emission, so
+        # each goal fits the goal baseline and goal moments to the emission one step before it.
         lag_filter = DelayLine(jnp.ones(1, dtype=jnp.float64))
         absent = jnp.zeros(substrate_features, dtype=jnp.float64)
         channels = jnp.zeros(goal_moment_map.out_features // 3, dtype=jnp.float64)
         template = RetainedEmission(
             weight=jnp.zeros((), dtype=jnp.float64),
             linear_experiment=channels,
-            squared_experiment=channels,
             quadratic_experiment=channels,
             gain=channels,
             predictor_substrate=NormalNP(absent, absent),
@@ -181,7 +182,7 @@ class Credit(eqx.Module):
         predictor: InstrumentedMessage,
         raw_observation: NormalNP,
     ) -> CreditEmission:
-        """Record this emission's moment, precision, and shrinkage credit and its experiment.
+        """Form this emission's credit and total variance loss, and record its experiment.
 
         Moment credit is the gain times the linear goal moment. Precision credit descends the
         squared error of the quadratic goal model, whose prediction falls by κ γ c / 2 for raw
@@ -192,7 +193,8 @@ class Credit(eqx.Module):
         goal and uses this emission's experiment. Precision shrinkage pulls the raw precision toward
         the prior, so with precision credit the fixed point is a weighted average of the fitted
         curvature and the prior. The mean shrinkage weight is the emission's
-        gain-weighted raw precision.
+        gain-weighted raw precision. The expected total variance is fitted, ungated, to this
+        emission's squared instrument mean, so it estimates E[squared instrument mean | S].
         """
         instrument = noised_instrument.to_precision_parametrization()
         raw = raw_observation.to_precision_parametrization()
@@ -218,10 +220,11 @@ class Credit(eqx.Module):
             precision_shrinkage_cotangent=-self.precision_shrinkage
             * gain
             * (raw.precision - self.prior_precision),
+            total_variance_loss=0.5
+            * jnp.sum(jnp.square(total_variance - stop_gradient(squared_experiment))),
             retained=RetainedEmission(
                 weight=jnp.ones((), dtype=jnp.float64),
                 linear_experiment=instrument.precision * instrument.mean,
-                squared_experiment=squared_experiment,
                 quadratic_experiment=quadratic_experiment,
                 gain=gain,
                 predictor_substrate=substrate,
@@ -239,23 +242,21 @@ class Credit(eqx.Module):
         held fixed. At fixed substrate, each minimizer is E[γ e r | S] / E[γ² | S], where e is the
         experiment and r the baseline goal residual. When the goal's response scales with gain,
         this is the moment per unit of gain, so the gated prediction is the moment at this gain.
-        The expected total variance is fitted, ungated, to the retained squared experiment, so it
-        estimates E[squared experiment | S]. Each fit is weighted by the record's weight, so a goal
-        that follows no emission, such as the first, trains nothing.
+        Each fit is weighted by the record's weight, so a goal that follows no emission, such as the
+        first, trains nothing.
         """
         lag_filter = self.lag_filter.value
         filter_state = state.get(self.state_index)
         retained = stop_gradient(lag_filter.value(filter_state))
         substrate = retained.predictor_substrate
         goal_baseline = self.goal_baseline_map.infer(substrate).mean().reshape(())
-        linear_moment, quadratic_moment, total_variance = self.goal_moments(substrate)
+        linear_moment, quadratic_moment, _ = self.goal_moments(substrate)
         baseline_goal_residual = stop_gradient(goal) - goal_baseline
         residual = stop_gradient(baseline_goal_residual)
         linear_residual = retained.gain * linear_moment - retained.linear_experiment * residual
         quadratic_residual = (
             retained.gain * quadratic_moment - retained.quadratic_experiment * residual
         )
-        total_variance_residual = total_variance - retained.squared_experiment
         new_state = state.set(self.state_index, lag_filter.update(filter_state, emission.retained))
         weight = retained.weight
         return new_state, CreditOutputs(
@@ -263,9 +264,5 @@ class Credit(eqx.Module):
             goal_baseline_loss=0.5 * weight * jnp.square(baseline_goal_residual),
             goal_moment_loss=0.5
             * weight
-            * (
-                jnp.sum(jnp.square(linear_residual))
-                + jnp.sum(jnp.square(quadratic_residual))
-                + jnp.sum(jnp.square(total_variance_residual))
-            ),
+            * (jnp.sum(jnp.square(linear_residual)) + jnp.sum(jnp.square(quadratic_residual))),
         )

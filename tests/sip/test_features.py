@@ -140,8 +140,8 @@ def test_sensation_dissonance_trains_the_goal_moment_map(
 ) -> None:
     """Dissonance reaches the observation map only through the goal moment map.
 
-    Raising the reconstruction loss by one lowers the emitter's goal by one. The recorded credit
-    applies at unit scale, so the observation map's gradient does not change; the goal moment
+    Raising the reconstruction loss by one lowers the emitter's goal by one. Credit applies at
+    emission at unit scale, so the observation map's gradient does not change; the goal moment
     map's does, and it shapes later credit. The mismatch circuit holds the observation fixed.
     """
     n = 2
@@ -149,12 +149,6 @@ def test_sensation_dissonance_trains_the_goal_moment_map(
     # The first step records the experiments that the second step's dissonance credits.
     state, _ = feature.step(
         eqx.nn.State(feature), **_sip_inputs(n), streams=streams, inference=True
-    )
-    lag_filter = feature.emitter.credit.lag_filter.value
-    traces = state.get(feature.emitter.trace_index)
-    credit_trace = sum(
-        lag_filter.value(trace).layers[0].weight.value
-        for trace in (traces.mean, traces.precision, traces.shrinkage)
     )
 
     def gradients(reconstruction: float) -> SensationFeature:
@@ -167,10 +161,10 @@ def test_sensation_dissonance_trains_the_goal_moment_map(
         return eqx.filter_grad(loss_fn)(feature)
 
     low, high = gradients(0.0), gradients(1.0)
-    assert jnp.any(jnp.abs(credit_trace) > 0)
     low_weight, high_weight = (
         g.emitter.observation_map.layers[0].weight.value for g in (low, high)
     )
+    assert jnp.any(jnp.abs(low_weight) > 0)
     assert jnp.allclose(low_weight, high_weight)
     low_moment, high_moment = (
         g.emitter.credit.goal_moment_map.layers[0].bias.value for g in (low, high)
