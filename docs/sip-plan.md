@@ -90,3 +90,7 @@ Not blockers; record so they are not lost:
 - [ ] Design a DAG for sensations and intentions with per-feature TD advantage routing.
 - [ ] Learn pseudo-rewards maximally controllable by specific intentions from environment reward,
   curiosity, and tracking. See “Controllable pseudo-rewards” in the thesis TODO.
+- [ ] Test whether adaptive balancing of the curvature and shrinkage cotangents can replace the
+  fixed precision shrinkage coefficient. Compare it with the current rule in experiment 11.
+  Check that precision stays calibrated where experiments identify curvature and stays bounded
+  where they do not, then test the change while the observation map learns.
