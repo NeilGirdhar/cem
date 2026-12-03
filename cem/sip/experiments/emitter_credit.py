@@ -142,9 +142,8 @@ def _measure_credit(
 ) -> _Measurement:
     """Emit, score the oracle goal at the emitted value, and form each credit vector.
 
-    The emission's drift does not depend on the goal, so the emitter emits before the goal arrives,
-    retains the emission, and then credits the goal to that emission alone, as the lag filter does
-    when the goal arrives at the next step.
+    Compute the cotangents from the emission and fit the goal-dependent losses against its
+    oracle goal using the same retained record as a sequential emitter.
     """
     credit_state, emission = emitter.emit(
         eqx.nn.State(emitter),
@@ -181,7 +180,7 @@ def _measure_credit(
         quadratic_moment=emitter.credit.goal_moments(substrate)[1][0],
         quadratic_experiment=emission.credit_emission.retained.quadratic_experiment[0],
         mean_credit=goal_residual * mean_drift,
-        moment_credit=_flatten(emission.mean_drift),
+        moment_credit=pull_back_mean(emission.credit_emission.moment_contribution),
         mean_drift=mean_drift,
         raw_goal_credit=goal * mean_drift,
         shrinkage_credit=pull_back_mean(emission.credit_emission.shrinkage_cotangent),
@@ -249,7 +248,7 @@ class DirectCreditModel(Model):
         )
 
     def emitter(self) -> Emitter:
-        """Assemble a controllable emitter from the maps, with empty traces."""
+        """Assemble a controllable emitter from the maps."""
         credit = Credit.create(self.goal_baseline_map, self.goal_moment_map)
         return Emitter.create(
             observation_map=self.observation_map,
@@ -612,7 +611,7 @@ class InheritedCreditModel(Model):
         )
 
     def emitter(self) -> Emitter:
-        """Assemble a non-controllable emitter from the maps, with empty traces."""
+        """Assemble a non-controllable emitter from the maps."""
         credit = Credit.create(self.goal_baseline_map, self.goal_moment_map)
         return Emitter.create(
             observation_map=self.observation_map,

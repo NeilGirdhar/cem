@@ -35,21 +35,17 @@ type _ObservationProjection = CotangentTraining[
 
 
 class EmitterEmission(SIPLossOutputs):
-    """The outgoing message, the signals used to score it, and its credit.
+    """The outgoing message and the training data and losses available at emission.
 
-    The drifts are the parameter cotangents that moment, precision, and shrinkage credit pull back
-    to. `variation_loss` sums the instrument loss and the desired variance loss. The loss holds
-    every term that needs no goal: the variation loss, the three credit terms at unit scale, and
-    the total variance loss.
+    `variation_loss` sums the instrument loss and the desired variance loss, which fit the
+    inherited instrument and the desired variance. The loss holds every term that needs no goal:
+    the variation loss, the observation credit at unit scale, and the total variance loss.
     """
 
     message: InstrumentedMessage
     raw_observation: NormalNP
     noised_instrument: NormalNP
     local_variance: JaxRealArray
-    mean_drift: GaussianNeuralProjection
-    precision_drift: GaussianNeuralProjection
-    shrinkage_drift: GaussianNeuralProjection
     variation_loss: JaxRealArray  # scalar
     credit_emission: CreditEmission
 
@@ -102,10 +98,11 @@ class Emitter(eqx.Module):
         both at their original precision and use unit gain for credit.
 
         Moment, precision, and shrinkage credit come from the goal moment map's predictions and
-        this emission's own signals, so none waits for the goal. Each is pulled back through the
-        map as it ran and applied now, at unit scale. The instrument map reads the predictor's
-        instrument, and credit retains the substrate formed from the predictor's paired observation
-        and instrument, which the goal that arrives next fits the goal moment map to.
+        this emission's own signals, so none waits for the goal. Sum their signal cotangents on the
+        raw mean and precision, pull the sum back through the observation map as it ran, and apply
+        it now, at unit scale. The instrument map reads the predictor's instrument, and credit
+        retains the substrate formed from the predictor's paired observation and instrument, which
+        the goal that arrives next fits the goal moment map to.
         """
         raw_observation, pullback = self.observation_projection.infer(observation_content)
         inherited_instrument = inherit_instrument(self.instrument_map, predictor.instrument)
@@ -140,47 +137,30 @@ class Emitter(eqx.Module):
             predictor=predictor,
             raw_observation=raw_observation,
         )
-        moment_contribution = credit_emission.moment_contribution
-        precision_contribution = credit_emission.precision_contribution
-        mean_drift = self.observation_projection.drift(
+        observation_cotangent = self.observation_projection.drift(
             pullback,
             ObservationCoordinates(
-                mean=moment_contribution, precision=jnp.zeros_like(precision_contribution)
+                mean=credit_emission.moment_contribution + credit_emission.shrinkage_cotangent,
+                precision=(
+                    credit_emission.precision_contribution
+                    + credit_emission.precision_shrinkage_cotangent
+                ),
             ),
         )
-        precision_drift = self.observation_projection.drift(
-            pullback,
-            ObservationCoordinates(
-                mean=jnp.zeros_like(moment_contribution), precision=precision_contribution
-            ),
-        )
-        shrinkage_drift = self.observation_projection.drift(
-            pullback,
-            ObservationCoordinates(
-                mean=credit_emission.shrinkage_cotangent,
-                precision=credit_emission.precision_shrinkage_cotangent,
-            ),
+        observation_loss = self.observation_projection.get_loss(
+            observation_cotangent, jnp.asarray(1.0)
         )
         variation_loss = instrument_loss(
             inherited_instrument, raw_observation, gain
         ) + desired_variance_loss(log_desired_variance, raw_observation, gain)
-        unit = jnp.asarray(1.0)
-        credit_loss = (
-            self.observation_projection.get_loss(mean_drift, unit)
-            + self.observation_projection.get_loss(precision_drift, unit)
-            + self.observation_projection.get_loss(shrinkage_drift, unit)
-        )
         return state, EmitterEmission(
             message=InstrumentedMessage(observation, instrument),
             raw_observation=raw_observation,
             noised_instrument=noised_instrument,
             local_variance=local_variance,
-            mean_drift=mean_drift,
-            precision_drift=precision_drift,
-            shrinkage_drift=shrinkage_drift,
             variation_loss=variation_loss,
             credit_emission=credit_emission,
-            loss=variation_loss + credit_loss + credit_emission.total_variance_loss,
+            loss=variation_loss + observation_loss + credit_emission.total_variance_loss,
         )
 
     def credit_goal(
@@ -208,7 +188,10 @@ class Emitter(eqx.Module):
     ) -> tuple[eqx.nn.State, EmitterOutputs]:
         """Emit, then fit the credit maps to a goal that is already available at this step.
 
-        See `emit` and `credit_goal`.
+        A feature whose goal is computed later in the step from its own emission cannot use this.
+        Prospects are the example: the TD feature computes their goal from the messages they emit,
+        so `RewardCritic.step` calls `emit` on each prospect, runs the TD feature, and then calls
+        `credit_goal`. See `emit`, `credit_goal`, and `Credit`.
         """
         state, emission = self.emit(
             state,

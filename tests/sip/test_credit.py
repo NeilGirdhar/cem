@@ -267,6 +267,28 @@ def test_goal_moment_fit_predicts_the_experiment_times_the_residual(
     assert all(jnp.allclose(leaf, 0.0) for leaf in tree.leaves(gradient.goal_baseline_map))
 
 
+def test_total_variance_fits_the_current_emission_at_zero_gain(
+    streams: Mapping[str, RngStream],
+) -> None:
+    """The expected total variance learns at emission, ungated, toward a fixed target."""
+    credit = _credit(1, streams)
+    predictor = _predictor(0.7, 0.2)
+    gain = jnp.zeros(1)
+    inst_mean = jnp.full(1, 2.0)
+
+    def loss(inputs: tuple[Credit, JaxRealArray]) -> JaxRealArray:
+        circuit, mean = inputs
+        return _emit(circuit, inst_mean=mean, gain=gain, predictor=predictor).total_variance_loss
+
+    value, (gradient, target_gradient) = eqx.filter_value_and_grad(loss)((credit, inst_mean))
+    assert value > 0.0
+    moment_bias = gradient.goal_moment_map.layers[-1].bias.value
+    assert jnp.allclose(moment_bias[:2], 0.0)
+    assert jnp.any(moment_bias[2:] != 0.0)
+    assert all(jnp.allclose(leaf, 0.0) for leaf in tree.leaves(gradient.goal_baseline_map))
+    assert jnp.allclose(target_gradient, 0.0)
+
+
 def test_zero_gain_lets_the_goal_teach_the_goal_moment_map_nothing(
     streams: Mapping[str, RngStream],
 ) -> None:

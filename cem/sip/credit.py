@@ -45,10 +45,10 @@ class RetainedEmission(eqx.Module):
     The credit circuit passes the whole record through its lag filter, so the goal reads the
     record of the emission one step before it. `weight` is one for every emission, so its filtered
     value is zero when no emission precedes the goal. `linear_experiment` is each channel's
-    instrument mean times its precision, and `quadratic_experiment` its squared instrument mean
-    less the expected total variance at the emission's substrate, both before gain. `gain` is each
-    channel's gain. The goal moment fit uses all three. The goal baseline and the goal moment map
-    read `predictor_substrate`.
+    instrument mean times its precision, and `quadratic_experiment` is its squared instrument
+    mean less the expected total variance at the emission's substrate. Both use the instrument
+    before gain. The goal moment fit uses both experiments and the emission's gain. The goal
+    baseline and the goal moment map read `predictor_substrate`.
     """
 
     weight: JaxRealArray  # scalar
@@ -70,8 +70,8 @@ class CreditEmission(eqx.Module):
     `precision_shrinkage_cotangent` is shrinkage credit in raw-precision coordinates: the descent
     cotangent of the precision shrinkage loss ρ γ (κ - κ₀)² / 2, which pulls the raw precision κ
     toward a prior κ₀, so precision settles there where no experiment informs it.
-    `total_variance_loss` fits the goal moment map's expected total variance, ungated, to this
-    emission's squared instrument mean. See `sip-eligibility-traces` in the thesis.
+    `total_variance_loss` fits the goal moment map's expected total variance, ungated, to the
+    expected square of the noised instrument mean. See `sip-credit-architecture` in the thesis.
     """
 
     moment_contribution: JaxRealArray
@@ -97,20 +97,31 @@ class CreditOutputs(eqx.Module):
 class Credit(eqx.Module):
     """Assign credit to an emitter's experiments and fit the maps that predict the goal.
 
-    Each step has two phases. `emit` forms the current emission's credit and total variance loss,
-    which need no goal, and `credit` scores an arriving goal against the emission that the lag
-    filter retains, fitting the goal baseline and goal moments. A circuit whose goal arrives later
-    in the step can run the phases apart. See `sip-credit-circuit` in the thesis.
+    Each step has two phases, which are separate methods:
+
+    - `emit` forms the current emission's credit and total variance loss. Neither needs a goal.
+    - `credit` scores the goal that arrives at this step against the previous emission, which the
+      lag filter retains, and fits the goal baseline and goal moments to it. It then retains the
+      current emission for the next step's goal.
+
+    Most features run the two phases back to back through `Emitter.step`, because their goal is
+    already known when they emit. Prospects cannot: their goal is the TD feature's dissonance,
+    which the TD feature computes from the prospects' messages within the same step. So
+    `RewardCritic.step` calls `emit` on every prospect, runs the TD feature on the emitted
+    messages, and only then calls `credit` on each prospect with the resulting dissonance. The
+    phases must therefore stay separable: `emit` must not depend on the goal, and `credit` must
+    use only what `emit` returned and the lag filter's state. See `sip-credit-circuit` in the
+    thesis.
 
     From the retained emission's predictor substrate, the goal baseline predicts the goal, and the
     goal moment map predicts each channel's linear and quadratic goal moments per unit of gain:
     how the baseline goal residual moves with the linear and quadratic experiments. The moment
-    map's predictions are gated by the emission's gain, so an emission with zero gain teaches it
-    nothing. The map also predicts each channel's expected total variance, the expected squared
-    instrument mean, which centres the quadratic experiment; no goal enters it, and gain does not
-    gate it. Credit pulls back those gated predictions, so the arriving goal reaches the
-    observation map only through the moment map. No goal level that the substrate cannot predict
-    enters credit, and credit vanishes where there are no experiments.
+    map's linear and quadratic predictions are gated by the emission's gain, so an emission with
+    zero gain teaches them nothing. The map also predicts each channel's expected total variance,
+    the expected squared instrument mean, which centres the quadratic experiment; it is fitted at
+    emission, ungated, and no goal enters it. The arriving goal reaches the observation map only
+    through the linear and quadratic moments, so no goal level that the substrate cannot predict
+    enters credit, and moment and precision credit vanish where there are no experiments.
     """
 
     lag_filter: FixedParameter[StagedFilter]
@@ -243,7 +254,7 @@ class Credit(eqx.Module):
         experiment and r the baseline goal residual. When the goal's response scales with gain,
         this is the moment per unit of gain, so the gated prediction is the moment at this gain.
         Each fit is weighted by the record's weight, so a goal that follows no emission, such as the
-        first, trains nothing.
+        first, contributes zero to these losses.
         """
         lag_filter = self.lag_filter.value
         filter_state = state.get(self.state_index)

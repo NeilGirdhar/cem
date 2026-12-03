@@ -5,11 +5,11 @@ import jax.numpy as jnp
 import jax.random as jr
 from efax import NormalNP
 from jax import tree
-from tjax import KeyArray, RngStream
+from tjax import RngStream
 
 from cem.npn.gaussian import GaussianNeuralProjection
 from cem.sip.credit import Credit
-from cem.sip.emitter import Emitter, EmitterOutputs
+from cem.sip.emitter import Emitter, EmitterOutputs, ObservationCoordinates
 from cem.sip.messages import InstrumentedMessage
 
 from .tools import _clone, _message
@@ -141,53 +141,58 @@ def test_non_controllable_passes_through(streams: Mapping[str, RngStream]) -> No
 def test_credit_applies_at_emission(streams: Mapping[str, RngStream]) -> None:
     """Each emission's credit reaches the observation map at once, and the goal the moment map.
 
-    The mean, precision, and shrinkage drifts apply at unit scale on the step they are emitted, so
-    the observation map's gradient is minus their sum and does not depend on the goal. The goal
-    that follows an emission trains the goal baseline and goal moment map, which shape later
-    credit.
+    The summed credit cotangents apply at unit scale on the step they are emitted, from the first
+    step on, so the observation map's gradient is their pullback and does not depend on the goal.
+    The goal that follows an emission trains the goal baseline and goal moment map, which shape
+    later credit.
     """
     n = 2
     emitter = _emitter(n, content_dim=1, instrument_dim=n, controllable=False, streams=streams)
     content = _message(jnp.asarray([0.5]), jnp.ones(1))
     predictor = _paired(_message(jnp.asarray([0.1, -0.2]), jnp.asarray([1.0, 1.0])))
-    gain_observation = _message(jnp.ones(n), jnp.ones(n))
+    gain = _message(jnp.ones(n), jnp.ones(n))
 
-    def step(
-        em: Emitter, state: eqx.nn.State, key: KeyArray, goal: float
-    ) -> tuple[eqx.nn.State, EmitterOutputs]:
+    def step(em: Emitter, state: eqx.nn.State, goal: float) -> tuple[eqx.nn.State, EmitterOutputs]:
         return em.step(
             state,
-            key,
+            jr.key(0),
             observation_content=content,
             predictor=predictor,
-            gain_observation=gain_observation,
+            gain_observation=gain,
             goal=jnp.asarray(goal),
         )
 
-    state, _ = step(emitter, eqx.nn.State(emitter), jr.key(0), 0.0)
+    initial_state = eqx.nn.State(emitter)
     _, emission = emitter.emit(
-        _clone(state),
-        jr.key(1),
+        _clone(initial_state),
+        jr.key(0),
         observation_content=content,
         predictor=predictor,
-        gain_observation=gain_observation,
+        gain_observation=gain,
     )
-    credit_drift = sum(
-        drift.layers[0].weight.value
-        for drift in (emission.mean_drift, emission.precision_drift, emission.shrinkage_drift)
+    credit = emission.credit_emission
+    _, pullback = emitter.observation_projection.infer(content)
+    (parameter_cotangent,) = pullback(
+        ObservationCoordinates(
+            mean=credit.moment_contribution + credit.shrinkage_cotangent,
+            precision=credit.precision_contribution + credit.precision_shrinkage_cotangent,
+        )
     )
+    expected = -parameter_cotangent.layers[0].weight.value
+    state, _ = step(emitter, _clone(initial_state), 0.0)
 
-    def gradients(goal: float) -> Emitter:
+    def gradients(previous: eqx.nn.State, goal: float) -> Emitter:
         def loss_fn(em: Emitter) -> jnp.ndarray:
-            _, outputs = step(em, _clone(state), jr.key(1), goal)
+            _, outputs = step(em, _clone(previous), goal)
             return outputs.loss
 
         return eqx.filter_grad(loss_fn)(emitter)
 
-    low, high = gradients(0.0), gradients(1.0)
-    assert jnp.any(jnp.abs(credit_drift) > 0)
-    assert jnp.allclose(low.observation_map.layers[0].weight.value, -credit_drift)
-    assert jnp.allclose(high.observation_map.layers[0].weight.value, -credit_drift)
+    first = gradients(initial_state, 0.0)
+    low, high = gradients(state, 0.0), gradients(state, 1.0)
+    assert jnp.any(jnp.abs(expected) > 0)
+    for gradient in (first, low, high):
+        assert jnp.allclose(gradient.observation_map.layers[0].weight.value, expected)
     low_moment, high_moment = (g.credit.goal_moment_map.layers[0].bias.value for g in (low, high))
     assert not jnp.allclose(low_moment, high_moment)
 
