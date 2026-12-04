@@ -71,9 +71,7 @@ class TDError(eqx.Module):
                 streams=streams,
             ),
             discount=FixedParameter(jnp.asarray(td_settings.discount, dtype=jnp.float64)),
-            last_predictor_index=eqx.nn.StateIndex(
-                InstrumentedMessage.standard(predictor_features)
-            ),
+            last_predictor_index=eqx.nn.StateIndex(InstrumentedMessage.initial(predictor_features)),
         )
 
     def step(
