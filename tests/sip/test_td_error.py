@@ -11,7 +11,7 @@ from tjax import JaxRealArray, RngStream
 
 from cem.sip import InstrumentedMessage
 from cem.sip.settings import TDSettings
-from cem.sip.td_error import TDError, TDTraces
+from cem.sip.td_error import TDError
 
 from .tools import _i_message, _message
 
@@ -50,10 +50,10 @@ def test_advantage_equals_bootstrap_minus_delayed_mean(
 
     # Capture initial delayed inputs before stepping (Equinox invalidates state
     # after step()).
-    delayed = state.get(td.delay_index)
+    delayed = state.get(td.last_predictor_index)
     _, outputs = td.step(**inputs, state=state, streams=streams, inference=True)
 
-    delayed_prediction = td.prediction_map.infer(delayed.predictor.observation)
+    delayed_prediction = td.prediction_map.infer(delayed.observation)
     current_prediction = td.prediction_map.infer(inputs["predictor"].observation)
     reward_mean = inputs["reward_observation"].mean()
     cur_mean = current_prediction.mean()
@@ -72,13 +72,13 @@ def test_state_delays_predictor_inputs_by_one_step(
     inputs = _inputs(n)
 
     new_state, _ = td.step(**inputs, state=state, streams=streams, inference=True)
-    stored = new_state.get(td.delay_index)
+    stored = new_state.get(td.last_predictor_index)
     assert jnp.allclose(
-        stored.predictor.observation.mean_times_precision,
+        stored.observation.mean_times_precision,
         inputs["predictor"].observation.mean_times_precision,
     )
     assert jnp.allclose(
-        stored.predictor.instrument.mean_times_precision,
+        stored.instrument.mean_times_precision,
         inputs["predictor"].instrument.mean_times_precision,
     )
 
@@ -231,7 +231,7 @@ def test_td_error_holds_predictor_inputs_fixed(streams: Mapping[str, RngStream])
     )
 
     def loss_fn(current: InstrumentedMessage, delayed: InstrumentedMessage) -> JaxRealArray:
-        state = eqx.nn.State(td).set(td.delay_index, TDTraces(predictor=delayed))
+        state = eqx.nn.State(td).set(td.last_predictor_index, delayed)
         _, outputs = td.step(
             state,
             reward_observation=inputs["reward_observation"],

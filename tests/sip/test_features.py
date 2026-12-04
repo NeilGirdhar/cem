@@ -232,9 +232,9 @@ def test_td_feature_state_delays_predictor_inputs(
     state = eqx.nn.State(feature)
     inputs = _td_inputs(n)
     new_state, _ = feature.step(state, **inputs, streams=streams, inference=True)
-    stored = new_state.get(feature.td_error.delay_index)
+    stored = new_state.get(feature.td_error.last_predictor_index)
     assert jnp.allclose(
-        stored.predictor.observation.mean_times_precision,
+        stored.observation.mean_times_precision,
         inputs["predictor"].observation.mean_times_precision,
     )
 

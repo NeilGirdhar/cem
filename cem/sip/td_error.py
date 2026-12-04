@@ -16,16 +16,6 @@ from cem.sip.settings import TDSettings
 from cem.sip.witness import Witnesses, WitnessObjectives, witness_residuals
 
 
-class TDTraces(eqx.Module):
-    """One-step delay buffer for the TD-error circuit's predictor inputs."""
-
-    predictor: InstrumentedMessage
-
-    @classmethod
-    def initial(cls, predictor_features: int) -> TDTraces:
-        return TDTraces(predictor=InstrumentedMessage.standard(predictor_features))
-
-
 class TDErrorOutputs(SIPLossOutputs):
     """The advantage signal and the objectives for value prediction and its witnesses."""
 
@@ -56,7 +46,7 @@ class TDError(eqx.Module):
     prediction_map: GaussianNeuralProjection
     witnesses: Witnesses
     discount: FixedParameter[JaxRealArray]  # scalar
-    delay_index: eqx.nn.StateIndex[TDTraces]
+    last_predictor_index: eqx.nn.StateIndex[InstrumentedMessage]
 
     @classmethod
     def create(
@@ -81,7 +71,9 @@ class TDError(eqx.Module):
                 streams=streams,
             ),
             discount=FixedParameter(jnp.asarray(td_settings.discount, dtype=jnp.float64)),
-            delay_index=eqx.nn.StateIndex(TDTraces.initial(predictor_features)),
+            last_predictor_index=eqx.nn.StateIndex(
+                InstrumentedMessage.standard(predictor_features)
+            ),
         )
 
     def step(
@@ -100,23 +92,22 @@ class TDError(eqx.Module):
         the target mean and the delayed prediction mean as advantage, and save the current
         predictor for the next step. Reward features have unit gain.
         """
-        delayed = state.get(self.delay_index)
-        delayed_prediction = self._predict(delayed.predictor.observation)
-        delayed_instruments = delayed.predictor.instrument
+        delayed = state.get(self.last_predictor_index)
+        delayed_prediction = self._predict(delayed.observation)
         current_prediction = self._predict(predictor.observation)
 
         moments = self._moments(reward_observation, current_prediction, delayed_prediction)
         residuals = witness_residuals(moments.bootstrap, moments.delayed)
 
-        reconstruction_loss = _reconstruction_loss(moments)
+        reconstruction_loss = jnp.sum(moments.bootstrap.cross_entropy(moments.delayed))
         uncertainty_loss = jnp.sum(moments.delayed.variance)
         objectives = self.witnesses.objectives(
-            residuals, delayed_instruments, gain=None, streams=streams, inference=inference
+            residuals, delayed.instrument, gain=None, streams=streams, inference=inference
         )
 
         advantage = moments.bootstrap.mean - moments.delayed.mean
 
-        new_state = state.set(self.delay_index, TDTraces(predictor=predictor))
+        new_state = state.set(self.last_predictor_index, predictor)
 
         return new_state, TDErrorOutputs(
             advantage=advantage,
@@ -158,7 +149,3 @@ class TDError(eqx.Module):
             bootstrap=jax.lax.stop_gradient(bootstrap),
             delayed=delayed_prediction.to_variance_parametrization(),
         )
-
-
-def _reconstruction_loss(moments: _Moments) -> JaxRealArray:
-    return jnp.sum(moments.bootstrap.cross_entropy(moments.delayed))
