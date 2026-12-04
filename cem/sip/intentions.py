@@ -88,25 +88,14 @@ class Intentions(ExplanatoryCoupling):
             msg = "readouts must have one entry per layer"
             raise ValueError(msg)
         keys = jr.split(key, n_layers)
-        outputs: list[SIPFeatureOutputs | None] = [None] * n_layers
-        top_index = n_layers - 1
-        state, outputs[top_index] = self.features[top_index].step(
-            state,
-            keys[top_index],
-            observation_content=readouts[top_index],
-            predictor=self._predictor_for(state, top_index),
-            gain=None,
-            reward=reward,
-            curiosity=curiosity,
-            tracking=tracking,
-            streams=streams,
-            inference=inference,
-        )
-        for i in range(top_index - 1, -1, -1):
-            above = outputs[i + 1]
-            assert above is not None
-            content = parameter_concat([readouts[i], above.observation_mismatch])
-            state, outputs[i] = self.features[i].step(
+        top_down_outputs: list[SIPFeatureOutputs] = []
+        for i in reversed(range(n_layers)):
+            content = (
+                readouts[i]
+                if not top_down_outputs
+                else parameter_concat([readouts[i], top_down_outputs[-1].observation_mismatch])
+            )
+            state, outputs = self.features[i].step(
                 state,
                 keys[i],
                 observation_content=content,
@@ -118,7 +107,8 @@ class Intentions(ExplanatoryCoupling):
                 streams=streams,
                 inference=inference,
             )
-        return state, tuple(out for out in outputs if out is not None)
+            top_down_outputs.append(outputs)
+        return state, tuple(reversed(top_down_outputs))
 
     def _predictor_for(
         self,

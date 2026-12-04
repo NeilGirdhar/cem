@@ -134,7 +134,7 @@ class SIPAgent(eqx.Module):
         sensation_predictors = [
             state.get(intention_features[i].last_message_index) for i in range(n_levels)
         ]
-        last_action = state.get(intention_features[0].last_message_index).observation
+        last_action = sensation_predictors[0].observation
         sensation_input = parameter_concat([observation, last_action])
         state, sensation_outputs = self.sensations.infer(
             state,
@@ -146,17 +146,16 @@ class SIPAgent(eqx.Module):
         )
 
         intention_readouts = [out.message.observation for out in sensation_outputs]
-        # The critic stores environment reward channels, then curiosity and tracking.
+        # The critic stores environment reward channels, then one curiosity and one tracking
+        # channel per level.
         last_advantage = state.get(self.reward_critic.td_feature.last_advantage_index)
-        reward_end = last_advantage.shape[0] - 2 * n_levels
-        curiosity_end = reward_end + n_levels
         state, intention_outputs = self.intentions.infer(
             state,
             key_i,
             readouts=intention_readouts,
-            reward=jnp.sum(last_advantage[:reward_end]),
-            curiosity=jnp.sum(last_advantage[reward_end:curiosity_end]),
-            tracking=jnp.sum(last_advantage[curiosity_end:]),
+            reward=jnp.sum(last_advantage[: -2 * n_levels]),
+            curiosity=jnp.sum(last_advantage[-2 * n_levels : -n_levels]),
+            tracking=jnp.sum(last_advantage[-n_levels:]),
             streams=streams,
             inference=inference,
         )
@@ -164,11 +163,10 @@ class SIPAgent(eqx.Module):
         # All prospects share the observation context. Each takes one feature's message as its
         # predictor, so its instrument tracks that feature's variation and its credit baselines
         # read that feature's substrate.
-        diffuse = parameter_concat(
-            [out.message.observation for out in [*sensation_outputs, *intention_outputs]]
-        )
+        feature_outputs = (*sensation_outputs, *intention_outputs)
+        diffuse = parameter_concat([out.message.observation for out in feature_outputs])
         prospect_observation_content = [diffuse] * len(self.reward_critic.prospect_features)
-        prospect_predictors = [out.message for out in [*sensation_outputs, *intention_outputs]]
+        prospect_predictors = [out.message for out in feature_outputs]
         # Each sensation contributes its confounding objective as curiosity and its negated
         # reconstruction loss as tracking, so tracking rewards predictable sensation. Both enter
         # the reward observation with unit precision.
@@ -193,9 +191,7 @@ class SIPAgent(eqx.Module):
         )
 
         return state, SIPAgentOutputs(
-            loss=sum(
-                (out.loss for out in (*sensation_outputs, *intention_outputs)), critic_outputs.loss
-            ),
+            loss=sum((out.loss for out in feature_outputs), critic_outputs.loss),
             sensations=sensation_outputs,
             intentions=intention_outputs,
             critic=critic_outputs,
