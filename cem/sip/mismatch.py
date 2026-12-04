@@ -1,7 +1,6 @@
 """SIP mismatch circuit: prediction map, integral and proportional witnesses, and objectives."""
 
 from collections.abc import Mapping
-from typing import Self
 
 import equinox as eqx
 import jax
@@ -63,8 +62,8 @@ class Mismatch(eqx.Module):
         gain_features: int,
         mismatch_settings: MismatchSettings,
         streams: Mapping[str, RngStream],
-    ) -> Self:
-        return cls(
+    ) -> Mismatch:
+        return Mismatch(
             prediction_map=GaussianNeuralProjection.create(
                 in_features=predictor_features,
                 out_features=n,

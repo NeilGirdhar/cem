@@ -1,7 +1,6 @@
 """SIP TD-error circuit: bootstrap TD reward prediction with integral and proportional witnesses."""
 
 from collections.abc import Mapping
-from typing import Self
 
 import equinox as eqx
 import jax
@@ -23,8 +22,8 @@ class TDTraces(eqx.Module):
     predictor: InstrumentedMessage
 
     @classmethod
-    def initial(cls, predictor_features: int) -> Self:
-        return cls(predictor=InstrumentedMessage.standard(predictor_features))
+    def initial(cls, predictor_features: int) -> TDTraces:
+        return TDTraces(predictor=InstrumentedMessage.standard(predictor_features))
 
 
 class TDErrorOutputs(SIPLossOutputs):
@@ -67,8 +66,8 @@ class TDError(eqx.Module):
         predictor_features: int,
         td_settings: TDSettings,
         streams: Mapping[str, RngStream],
-    ) -> Self:
-        return cls(
+    ) -> TDError:
+        return TDError(
             prediction_map=GaussianNeuralProjection.create(
                 in_features=predictor_features,
                 out_features=n,

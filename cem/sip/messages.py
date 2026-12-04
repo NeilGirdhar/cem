@@ -41,20 +41,17 @@ class InstrumentedMessage(eqx.Module):
     @classmethod
     def standard(cls, size: int) -> InstrumentedMessage:
         """Standard normal on both halves: mean 0, precision 1."""
-        return InstrumentedMessage(
-            observation=NormalPP(jnp.zeros(size), jnp.ones(size)).to_nat(),
-            instrument=NormalPP(jnp.zeros(size), jnp.ones(size)).to_nat(),
-        )
+        standard_normal = NormalPP(jnp.zeros(size), jnp.ones(size)).to_nat()
+        return InstrumentedMessage(observation=standard_normal, instrument=standard_normal)
 
     @classmethod
     def initial(cls, size: int) -> InstrumentedMessage:
         """First-step prior: standard normal observation, null instrument.
 
-        The observation side is a proper standard normal (precision 1) so
-        downstream reads that invert precision are well-posed. The instrument
-        side is the null probe (precision 0): no experimental noise has been
-        injected yet, and the next-level witness and instrument maps correctly
-        see zero on both natural-parameter channels.
+        The observation is a proper standard normal (precision 1), so downstream reads that invert
+        precision are well-posed. The instrument is the null probe (precision 0): no experimental
+        noise has been injected yet, so the next level's witness and instrument maps see zero on
+        both natural-parameter channels.
         """
         zero = jnp.zeros(size)
         return InstrumentedMessage(

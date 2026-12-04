@@ -1,7 +1,7 @@
 """Expose a SIP agent through the shared model and optimizer interfaces."""
 
 from collections.abc import Mapping
-from typing import Self, override
+from typing import override
 
 import equinox as eqx
 from efax import NormalNP
@@ -43,9 +43,9 @@ class SIPModel(Model):
     initial_agent_state: FixedParameter[eqx.nn.State]
 
     @classmethod
-    def create(cls, agent: SIPAgent) -> Self:
+    def create(cls, agent: SIPAgent) -> SIPModel:
         agent, state = eqx.nn.make_with_state(lambda: agent)()
-        return cls(agent, FixedParameter(state))
+        return SIPModel(agent, FixedParameter(state))
 
     @staticmethod
     def gradient_transformations(learning_rate: float) -> DisGradientTransformation:

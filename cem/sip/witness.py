@@ -23,6 +23,8 @@ class _InstrumentPerceptron(eqx.Module):
     u = r m. The instruments enter held fixed, which leaves instrument fitting to each emitter's
     instrument loss. The all-certain-zero context, whose pairs all equal (0, 1), supplies neither
     displacement nor spread, so the output is centred there.
+
+    Subclasses must not add constructor parameters, because `create` builds them with `cls(...)`.
     """
 
     perceptron: MLP
@@ -267,13 +269,13 @@ class Witnesses(eqx.Module):
         instrument_features: int,
         settings: PurificationSettings,
         streams: Mapping[str, RngStream],
-    ) -> Self:
+    ) -> Witnesses:
         """Build witnesses for `n` channels from `instrument_features` instruments.
 
         The settings give the witness maps' hidden widths and the damping weight. The multiplier
         starts at zero, so the norm bound is inactive until the witness exceeds it.
         """
-        return cls(
+        return Witnesses(
             integral_map=IntegralWitnessMap.create(
                 n,
                 instrument_features=instrument_features,

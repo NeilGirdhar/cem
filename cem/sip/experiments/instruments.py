@@ -6,7 +6,7 @@ See `sip.md`, tests 1–3.
 from collections.abc import Mapping, Sequence
 from dataclasses import KW_ONLY, dataclass
 from statistics import fmean, pstdev
-from typing import Any, Self, override
+from typing import Any, override
 
 import equinox as eqx
 import jax.numpy as jnp
@@ -57,8 +57,10 @@ class InstrumentChainModel(Model):
     instrument_maps: tuple[GaussianNeuralProjection, ...]
 
     @classmethod
-    def create(cls, n_parents: int, depth: int, *, streams: Mapping[str, RngStream]) -> Self:
-        return cls(
+    def create(
+        cls, n_parents: int, depth: int, *, streams: Mapping[str, RngStream]
+    ) -> InstrumentChainModel:
+        return InstrumentChainModel(
             tuple(
                 GaussianNeuralProjection.create(
                     in_features=n_parents if hop == 0 else 1, out_features=1, streams=streams

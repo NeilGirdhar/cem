@@ -41,7 +41,8 @@ class SIPFeatureOutputs(SIPLossOutputs):
 class SIPFeature(eqx.Module):
     """Emit an instrumented observation and learn to predict it from parent features.
 
-    See `features` in the thesis.
+    See `features` in the thesis. Subclasses must not add constructor parameters, because `create`
+    builds them with `cls(...)`.
     """
 
     emitter: Emitter
@@ -208,8 +209,8 @@ class SensationInputFeature(eqx.Module):
         gain_features: int = 0,
         mismatch_settings: MismatchSettings,
         streams: Mapping[str, RngStream],
-    ) -> Self:
-        return cls(
+    ) -> SensationInputFeature:
+        return SensationInputFeature(
             instrument_map=GaussianNeuralProjection.create(
                 in_features=predictor_features, out_features=n, streams=streams
             ),
@@ -278,13 +279,13 @@ class RecruiterFeature(eqx.Module):
         predictor_features: int,
         mismatch_settings: MismatchSettings,
         streams: Mapping[str, RngStream],
-    ) -> Self:
+    ) -> RecruiterFeature:
         sizes = SIPFeatureSizes(
             observation_content=observation_content_features,
             predictor=predictor_features,
             gain=0,
         )
-        return cls(
+        return RecruiterFeature(
             feature=SensationFeature.create(
                 n,
                 sizes,
@@ -344,8 +345,8 @@ class ProspectFeature(eqx.Module):
         observation_content_features: int,
         predictor_features: int,
         streams: Mapping[str, RngStream],
-    ) -> Self:
-        return cls(
+    ) -> ProspectFeature:
+        return ProspectFeature(
             emitter=Emitter.create(
                 n,
                 observation_content_features=observation_content_features,
@@ -428,8 +429,8 @@ class TDFeature(eqx.Module):
         predictor_features: int,
         td_settings: TDSettings,
         streams: Mapping[str, RngStream],
-    ) -> Self:
-        return cls(
+    ) -> TDFeature:
+        return TDFeature(
             td_error=TDError.create(
                 n,
                 predictor_features=predictor_features,

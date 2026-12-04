@@ -1,7 +1,6 @@
 """SIP sensation coupling: bottom-up stack of sensation features."""
 
 from collections.abc import Mapping, Sequence
-from typing import Self
 
 import equinox as eqx
 import jax
@@ -41,7 +40,7 @@ class Sensations(ExplanatoryCoupling):
         predictor_features: Sequence[int],
         mismatch_settings: MismatchSettings,
         streams: Mapping[str, RngStream],
-    ) -> Self:
+    ) -> Sensations:
         """Build a bottom-up sensation stack from per-layer sizes.
 
         `sizes[0]` is both the environment observation dimension and the
@@ -82,7 +81,7 @@ class Sensations(ExplanatoryCoupling):
                     streams=streams,
                 )
             )
-        return cls(
+        return Sensations(
             input_feature=input_feature,
             interior_features=tuple(interior),
             previous_dissonance_index=eqx.nn.StateIndex(jnp.zeros((len(interior), 2))),

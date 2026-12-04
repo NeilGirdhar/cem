@@ -1,7 +1,6 @@
 """SIP emitter circuit: observation map, instrument map, noise top-up, gain."""
 
 from collections.abc import Mapping
-from typing import Self
 
 import equinox as eqx
 import jax
@@ -204,7 +203,7 @@ class Emitter(eqx.Module):
         predictor_features: int,
         controllable: bool,
         streams: Mapping[str, RngStream],
-    ) -> Self:
+    ) -> Emitter:
         """Build an emitter for `n` channels.
 
         The observation map reads the observation content. The instrument and desired variance maps
@@ -220,7 +219,7 @@ class Emitter(eqx.Module):
         observation_map = projection(observation_content_features)
         instrument_map = projection(predictor_features)
         desired_variance_map = projection(predictor_features)
-        return cls.from_maps(
+        return Emitter.from_maps(
             observation_map,
             instrument_map,
             Credit.create(n, substrate_features=predictor_features, streams=streams),
@@ -237,11 +236,11 @@ class Emitter(eqx.Module):
         *,
         desired_variance_map: GaussianNeuralProjection,
         controllable: bool,
-    ) -> Self:
+    ) -> Emitter:
         observation_projection: _ObservationProjection = CotangentTraining(
             observation_map, _project_observation
         )
-        return cls(
+        return Emitter(
             observation_projection=observation_projection,
             instrument_map=instrument_map,
             desired_variance_map=desired_variance_map,

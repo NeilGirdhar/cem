@@ -1,7 +1,6 @@
 """SIP intention coupling: top-down stack of intention features."""
 
 from collections.abc import Mapping, Sequence
-from typing import Self
 
 import equinox as eqx
 import jax.random as jr
@@ -30,7 +29,7 @@ class Intentions(ExplanatoryCoupling):
         readout_features: Sequence[int],
         mismatch_settings: MismatchSettings,
         streams: Mapping[str, RngStream],
-    ) -> Self:
+    ) -> Intentions:
         """Build a top-down intention stack from per-layer sizes.
 
         List sizes and readout widths from the bottom action layer to the top.
@@ -63,7 +62,7 @@ class Intentions(ExplanatoryCoupling):
                     streams=streams,
                 )
             )
-        return cls(features=tuple(features))
+        return Intentions(features=tuple(features))
 
     def infer(
         self,

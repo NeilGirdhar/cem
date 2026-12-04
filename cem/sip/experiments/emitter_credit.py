@@ -7,7 +7,7 @@ See `sip.md`, tests 9–11. Test 10 has two commands, `sip-inherited-credit` and
 import math
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import KW_ONLY, asdict, dataclass, replace
-from typing import Any, Self, override
+from typing import Any, override
 
 import equinox as eqx
 import jax.numpy as jnp
@@ -230,13 +230,13 @@ class DirectCreditModel(Model):
         *,
         observation_weight: float,
         streams: Mapping[str, RngStream],
-    ) -> Self:
+    ) -> DirectCreditModel:
         def projection(out_features: int = 1) -> GaussianNeuralProjection:
             return GaussianNeuralProjection.create(
                 in_features=1, out_features=out_features, streams=streams
             )
 
-        return cls(
+        return DirectCreditModel(
             observation_map=_with_output_weight(projection(), observation_weight),
             instrument_map=_with_output_weight(projection(), 0.0),
             desired_variance_map=_with_output_weight(projection(), 0.0),
@@ -332,10 +332,10 @@ class Alignment:
     angle: float
 
     @classmethod
-    def between(cls, update: np.ndarray, gradient: np.ndarray) -> Self:
+    def between(cls, update: np.ndarray, gradient: np.ndarray) -> Alignment:
         inner_product = float(update @ gradient)
         cosine = inner_product / float(np.linalg.norm(update) * np.linalg.norm(gradient))
-        return cls(inner_product, math.degrees(math.acos(max(-1.0, min(1.0, cosine)))))
+        return Alignment(inner_product, math.degrees(math.acos(max(-1.0, min(1.0, cosine)))))
 
 
 @dataclass(frozen=True)
@@ -582,7 +582,9 @@ class InheritedCreditModel(Model):
     goal_moment_map: GaussianNeuralProjection
 
     @classmethod
-    def create(cls, scenario: InheritedCreditScenario, *, streams: Mapping[str, RngStream]) -> Self:
+    def create(
+        cls, scenario: InheritedCreditScenario, *, streams: Mapping[str, RngStream]
+    ) -> InheritedCreditModel:
         def projection(out_features: int = 1) -> GaussianNeuralProjection:
             return GaussianNeuralProjection.create(
                 in_features=1, out_features=out_features, streams=streams
@@ -600,7 +602,7 @@ class InheritedCreditModel(Model):
             observation_map,
             observation_map.layers[0].bias.value - observation_map.infer(centre).mean(),
         )
-        return cls(
+        return InheritedCreditModel(
             observation_map=observation_map,
             instrument_map=projection(),
             desired_variance_map=projection(),

@@ -4,7 +4,6 @@ See the agent architecture section of the thesis.
 """
 
 from collections.abc import Mapping
-from typing import Self
 
 import equinox as eqx
 import jax.numpy as jnp
@@ -45,7 +44,7 @@ class SIPAgent(eqx.Module):
         agent_settings: SIPAgentSettings,
         *,
         streams: Mapping[str, RngStream],
-    ) -> Self:
+    ) -> SIPAgent:
         """Build a SIP agent for the given environment widths and interior level widths.
 
         `level_sizes` lists shared sensation and intention widths above the environment level.
@@ -99,7 +98,7 @@ class SIPAgent(eqx.Module):
             td_settings=agent_settings.td_settings,
             streams=streams,
         )
-        return cls(
+        return SIPAgent(
             sensations=sensations,
             intentions=intentions,
             reward_critic=reward_critic,

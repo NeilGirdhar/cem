@@ -2,7 +2,6 @@
 
 import itertools as it
 from collections.abc import Mapping
-from typing import Self
 
 import equinox as eqx
 import jax
@@ -29,7 +28,7 @@ class MLP(eqx.Module):
         hidden_features: int | tuple[int, ...] = (),
         dropout_rate: float = 0.0,
         streams: Mapping[str, RngStream],
-    ) -> Self:
+    ) -> MLP:
         """Build an MLP from the input, hidden, and output widths.
 
         An empty tuple omits hidden layers. A single integer specifies one hidden layer.
@@ -37,7 +36,7 @@ class MLP(eqx.Module):
         if isinstance(hidden_features, int):
             hidden_features = (hidden_features,)
         feature_sizes = (in_features, *hidden_features, out_features)
-        return cls(
+        return MLP(
             layers=tuple(
                 Affine.create(n_in, n_out, complex_matrix=False, streams=streams)
                 for n_in, n_out in it.pairwise(feature_sizes)

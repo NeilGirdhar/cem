@@ -5,7 +5,7 @@ See `sip.md`, tests 4–8.
 
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import KW_ONLY, asdict, dataclass, replace
-from typing import Any, Self, override
+from typing import Any, override
 
 import equinox as eqx
 import jax
@@ -109,7 +109,7 @@ class PurificationModel(Model):
         mismatch_settings: MismatchSettings,
         streams: Mapping[str, RngStream],
         integral: bool = True,
-    ) -> Self:
+    ) -> PurificationModel:
         mismatch = Mismatch.create(
             1,
             predictor_features=n_parents,
@@ -117,7 +117,7 @@ class PurificationModel(Model):
             mismatch_settings=mismatch_settings,
             streams=streams,
         )
-        return cls(mismatch, purify=purify, integral=integral)
+        return PurificationModel(mismatch, purify=purify, integral=integral)
 
     @override
     def infer(
@@ -802,9 +802,9 @@ class FixedMeanVarianceModel(Model):
         purify: bool,
         mismatch_settings: MismatchSettings,
         streams: Mapping[str, RngStream],
-    ) -> Self:
+    ) -> FixedMeanVarianceModel:
         """Start from a unit constant variance, the same in every run."""
-        return cls(
+        return FixedMeanVarianceModel(
             variance_offset=LearnableParameter(jnp.asarray(UNIT_SOFTPLUS_RAW)),
             variance_slope=LearnableParameter(jnp.zeros(())),
             witnesses=Witnesses.create(
@@ -1206,8 +1206,8 @@ class EndogenousGainModel(Model):
     @classmethod
     def create(
         cls, *, mismatch_settings: MismatchSettings, streams: Mapping[str, RngStream]
-    ) -> Self:
-        return cls(
+    ) -> EndogenousGainModel:
+        return EndogenousGainModel(
             Mismatch.create(
                 1,
                 predictor_features=1,
@@ -1326,11 +1326,11 @@ class GainFit:
     variance: float
 
     @classmethod
-    def from_run(cls, run: Run) -> Self:
+    def from_run(cls, run: Run) -> GainFit:
         at_zero, at_one, variance = np.asarray(
             run.training_results.telemetries[GainFitTelemetry()]
         )[-1]
-        return cls(
+        return GainFit(
             slope=float(at_one - at_zero), intercept=float(at_zero), variance=float(variance)
         )
 

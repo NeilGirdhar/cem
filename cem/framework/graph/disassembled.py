@@ -2,7 +2,7 @@
 
 from collections.abc import Iterable, Sequence
 from functools import reduce
-from typing import Any, Self
+from typing import Any
 
 import equinox as eqx
 from jax import tree
@@ -41,7 +41,7 @@ class DisModel(eqx.Module):
     parameters: list[tuple[ParameterType, Model]]
 
     @classmethod
-    def create(cls, model: Model, parameter_types: Sequence[ParameterType]) -> Self:
+    def create(cls, model: Model, parameter_types: Sequence[ParameterType]) -> DisModel:
         """Partition the model in the given type order.
 
         The first matching type takes each parameter. Every model leaf must be covered.
@@ -58,7 +58,7 @@ class DisModel(eqx.Module):
                 model, belongs_to_type, is_leaf=is_parameter
             )
         verify_model_has_no_free_parameters(model, should_be_empty=True)
-        return cls(list(parameters.items()))
+        return DisModel(list(parameters.items()))
 
     def assembled(self) -> Model:
         """Recombine the parameter partitions into a complete model."""

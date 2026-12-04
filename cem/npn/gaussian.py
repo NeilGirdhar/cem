@@ -3,7 +3,6 @@
 import itertools as it
 import math
 from collections.abc import Mapping
-from typing import Self
 
 import equinox as eqx
 import jax.numpy as jnp
@@ -58,14 +57,14 @@ class GaussianNeuralProjectionLayer(eqx.Module):
         out_features: int,
         *,
         streams: Mapping[str, RngStream],
-    ) -> Self:
+    ) -> GaussianNeuralProjectionLayer:
         stream = streams["parameters"]
         weight = _LECUN_NORMAL(
             stream.key(),
             (out_features, in_features),
             jnp.float64,
         )
-        return cls(
+        return GaussianNeuralProjectionLayer(
             weight=LearnableParameter(weight),
             bias=LearnableParameter(jnp.zeros(out_features, dtype=jnp.float64)),
             bias_raw_variance=LearnableParameter(
@@ -93,9 +92,9 @@ class GaussianNeuralProjectionInputPool(eqx.Module):
     dummy_raw_presence: LearnableParameter[JaxRealArray]
 
     @classmethod
-    def create(cls, n_features: int) -> Self:
+    def create(cls, n_features: int) -> GaussianNeuralProjectionInputPool:
         """Initialize the background evidence to a standard normal for each input."""
-        return cls(
+        return GaussianNeuralProjectionInputPool(
             dummy_mean=LearnableParameter(jnp.zeros(n_features, dtype=jnp.float64)),
             dummy_raw_presence=LearnableParameter(
                 jnp.full(n_features, UNIT_SOFTPLUS_RAW, dtype=jnp.float64)
@@ -141,7 +140,7 @@ class GaussianNeuralProjection(eqx.Module):
         *,
         hidden_features: int | tuple[int, ...] = (),
         streams: Mapping[str, RngStream],
-    ) -> Self:
+    ) -> GaussianNeuralProjection:
         """Build a Gaussian network with one layer per hidden width and an affine output.
 
         An empty tuple omits hidden layers. A single integer specifies one hidden layer.
@@ -149,7 +148,7 @@ class GaussianNeuralProjection(eqx.Module):
         if isinstance(hidden_features, int):
             hidden_features = (hidden_features,)
         feature_sizes = (in_features, *hidden_features, out_features)
-        return cls(
+        return GaussianNeuralProjection(
             input_pool=GaussianNeuralProjectionInputPool.create(in_features),
             layers=tuple(
                 GaussianNeuralProjectionLayer.create(n_in, n_out, streams=streams)

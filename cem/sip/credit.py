@@ -1,7 +1,6 @@
 """Training signals for an emitter’s observation projection."""
 
 from collections.abc import Mapping
-from typing import Self
 
 import equinox as eqx
 import jax.numpy as jnp
@@ -140,7 +139,7 @@ class Credit(eqx.Module):
         *,
         substrate_features: int,
         streams: Mapping[str, RngStream],
-    ) -> Self:
+    ) -> Credit:
         """Build a credit circuit for `n` channels whose maps read a substrate of the given width.
 
         See `from_maps`.
@@ -151,14 +150,14 @@ class Credit(eqx.Module):
                 in_features=substrate_features, out_features=out_features, streams=streams
             )
 
-        return cls.from_maps(substrate_map(1), substrate_map(3 * n))
+        return Credit.from_maps(substrate_map(1), substrate_map(3 * n))
 
     @classmethod
     def from_maps(
         cls,
         goal_baseline_map: GaussianNeuralProjection,
         goal_moment_map: GaussianNeuralProjection,
-    ) -> Self:
+    ) -> Credit:
         """Start with no retained emissions.
 
         Both maps read the predictor substrate. The goal baseline map emits one component, and the
@@ -187,7 +186,7 @@ class Credit(eqx.Module):
             gain=channels,
             predictor_substrate=NormalNP(absent, absent),
         )
-        return cls(
+        return Credit(
             lag_filter=FixedParameter(lag_filter),
             goal_baseline_map=goal_baseline_map,
             goal_moment_map=goal_moment_map,

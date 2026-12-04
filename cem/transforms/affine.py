@@ -1,7 +1,6 @@
 """Learnable affine projections for real or complex feature vectors."""
 
 from collections.abc import Mapping
-from typing import Self
 
 import equinox as eqx
 import jax.numpy as jnp
@@ -48,14 +47,14 @@ class Affine(eqx.Module):
         *,
         complex_matrix: bool = False,
         streams: Mapping[str, RngStream],
-    ) -> Self:
+    ) -> Affine:
         """Initialize an affine map with LeCun weights and zero bias.
 
         The complex option initializes both real and imaginary components independently.
         """
         stream = streams["parameters"]
         shape = (out_features, in_features)
-        return cls(
+        return Affine(
             weight=LearnableParameter(
                 _init_weight(shape, complex_matrix=complex_matrix, stream=stream)
             ),

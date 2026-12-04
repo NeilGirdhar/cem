@@ -1,7 +1,6 @@
 """SIP reward critic: n prospects plus one TD feature."""
 
 from collections.abc import Mapping, Sequence
-from typing import Self
 
 import equinox as eqx
 import jax.random as jr
@@ -46,7 +45,7 @@ class RewardCritic(eqx.Module):
         reward_features: int = 1,
         td_settings: TDSettings,
         streams: Mapping[str, RngStream],
-    ) -> Self:
+    ) -> RewardCritic:
         """Build `len(prospect_sizes)` prospects plus one TD feature.
 
         `observation_content_features[i]` and `predictor_features[i]` are the
@@ -83,7 +82,7 @@ class RewardCritic(eqx.Module):
             td_settings=td_settings,
             streams=streams,
         )
-        return cls(prospect_features=prospects, td_feature=td_feature)
+        return RewardCritic(prospect_features=prospects, td_feature=td_feature)
 
     def step(
         self,

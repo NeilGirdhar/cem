@@ -3,7 +3,7 @@
 from collections.abc import Callable
 from dataclasses import replace
 from functools import partial
-from typing import Any, Self
+from typing import Any
 
 import equinox as eqx
 import jax.numpy as jnp
@@ -37,9 +37,9 @@ class SolutionState(eqx.Module):
         cls,
         gradient_transformations: DisGradientTransformation,
         dis_learnable_parameters: DisModel,
-    ) -> Self:
+    ) -> SolutionState:
         gradient_states = gradient_transformations.init(dis_learnable_parameters)
-        return cls(dis_learnable_parameters, gradient_states)
+        return SolutionState(dis_learnable_parameters, gradient_states)
 
 
 class TrainingResult(eqx.Module):

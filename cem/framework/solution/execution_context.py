@@ -5,7 +5,7 @@ from collections.abc import Generator
 from contextlib import ExitStack, contextmanager
 from dataclasses import fields, is_dataclass, replace
 from pathlib import Path
-from typing import Any, Self
+from typing import Any
 
 import jax.numpy as jnp
 import rich.progress as rp
@@ -100,7 +100,7 @@ class ExecutionContext[T: Telemetry = Telemetry]:
         packet: ExecutionPacket,
         job_type: str,
         use_wandb: bool,
-    ) -> Generator[Self]:
+    ) -> Generator[ExecutionContext]:
         """Open the configured progress display, logging run, and profiling trace.
 
         On normal exit, combine the collected telemetry and remove the progress task.
@@ -123,7 +123,7 @@ class ExecutionContext[T: Telemetry = Telemetry]:
         if packet.enable_profiling:
             temp_log_dir = tempfile.TemporaryDirectory(prefix="jax")
             exit_stack.enter_context(trace(temp_log_dir.name, create_perfetto_link=True))
-        inference_manager = cls(
+        inference_manager = ExecutionContext(
             progress_manager=packet.progress_manager,
             task_id=task_id,
             wandb_run=wandb_run,

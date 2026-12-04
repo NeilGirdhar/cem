@@ -1,7 +1,7 @@
 """Score perceptron outputs as parameters of the observed distribution families."""
 
 from collections.abc import Mapping
-from typing import Any, Self
+from typing import Any
 
 from efax import ExpectationParametrization, HasEntropyEP, NaturalParametrization
 from tjax import JaxArray, JaxRealArray
@@ -21,14 +21,14 @@ class PerceptronTargetNode(TargetNode):
     def create(
         cls,
         field_defaults: Mapping[str, NaturalParametrization[Any, Any]],
-    ) -> Self:
+    ) -> PerceptronTargetNode:
         """Configure the distribution family and encoded width of each target field.
 
         Provide at least one prior. Their insertion order determines the prediction layout.
         """
         assert len(field_defaults) > 0, "PerceptronTargetNode requires at least one field"
-        flatteners_param, field_sizes = cls._build_flatteners(field_defaults)
-        return cls(_flatteners=flatteners_param, field_sizes=field_sizes)
+        flatteners_param, field_sizes = PerceptronTargetNode._build_flatteners(field_defaults)
+        return PerceptronTargetNode(_flatteners=flatteners_param, field_sizes=field_sizes)
 
     def infer(
         self,

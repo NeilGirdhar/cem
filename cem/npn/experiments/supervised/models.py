@@ -4,7 +4,7 @@ from collections.abc import Mapping
 from dataclasses import KW_ONLY
 from enum import Enum
 from functools import cache
-from typing import Self, override
+from typing import override
 
 import equinox as eqx
 import jax.numpy as jnp
@@ -123,8 +123,8 @@ class PerceptronSupervisedModel(Model):
         random_missing_values: bool = True,
         include_missingness_mask: bool = False,
         streams: Mapping[str, RngStream],
-    ) -> Self:
-        return cls(
+    ) -> PerceptronSupervisedModel:
+        return PerceptronSupervisedModel(
             link=MLP.create(
                 sup.n_features * (2 if include_missingness_mask else 1),
                 sup.n_targets,
@@ -187,8 +187,8 @@ class GaussianNPNTarget(eqx.Module):
     use_nll_loss: bool = eqx.field(static=True)
 
     @classmethod
-    def create(cls, n_targets: int, *, use_nll_loss: bool = False) -> Self:
-        return cls(field_names=tuple(_y_fields(n_targets)), use_nll_loss=use_nll_loss)
+    def create(cls, n_targets: int, *, use_nll_loss: bool = False) -> GaussianNPNTarget:
+        return GaussianNPNTarget(field_names=tuple(_y_fields(n_targets)), use_nll_loss=use_nll_loss)
 
     def infer(
         self,
@@ -244,8 +244,8 @@ class GaussianNPNSupervisedModel(Model):
         missing_probability: float = 0.0,
         use_nll_loss: bool = False,
         streams: Mapping[str, RngStream],
-    ) -> Self:
-        return cls(
+    ) -> GaussianNPNSupervisedModel:
+        return GaussianNPNSupervisedModel(
             link=GaussianNeuralProjection.create(
                 sup.n_features,
                 sup.n_targets,
