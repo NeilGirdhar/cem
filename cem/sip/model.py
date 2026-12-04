@@ -68,6 +68,8 @@ class SIPModel(Model):
 
     @override
     def initial_state(self) -> eqx.nn.State:
+        # Return a copy: `eqx.nn.State.set` invalidates the state it is called on, so stepping the
+        # stored initial state would break every later episode.
         return tree.map(lambda value: value, self.initial_agent_state.value)
 
     @override

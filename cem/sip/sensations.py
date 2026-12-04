@@ -108,7 +108,7 @@ class Sensations(ExplanatoryCoupling):
         below scores predictions that used this layer's previous emission, so its dissonance from
         this step credits that emission. The layer's own dissonance scores its emission on the step
         it is emitted, so the stack holds it for one step, and both arrive with the goal that
-        credits the same emission. See `sensation-coupling` and `sip-eligibility-traces` in the
+        credits the same emission. See `sensation-coupling` and `feature-goal-timing` in the
         thesis.
         """
         layer_count = 1 + len(self.interior_features)

@@ -393,9 +393,8 @@ class ProspectFeature(eqx.Module):
 
         The reconstruction loss and confounding objective score the delayed prediction, which the
         prospects emitted at the previous step, so the lag filter's goal arrives one step after its
-        emission. Credit raises the
-        emitter's goal, so the goal is the negated dissonance of the TD prediction: the sum of its
-        reconstruction loss and confounding objective, negated.
+        emission. Credit raises the emitter's goal, so the goal is the negated dissonance of the TD
+        prediction: the sum of its reconstruction loss and confounding objective, negated.
         """
         new_state, credit_outputs = self.emitter.credit_goal(
             state, emission, -(reconstruction + confounding)
