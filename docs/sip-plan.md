@@ -39,7 +39,7 @@ and 17–18 need the full `SIPAgent`.
 - [x] Experiment 13
 - [x] Experiment 14
 - [x] Experiment 15
-- [ ] Experiment 16
+- [x] Experiment 16
 - [ ] Experiment 17
 - [ ] Experiment 18
 

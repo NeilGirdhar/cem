@@ -26,6 +26,7 @@ from cem.sip.experiments.prediction import (
     sip_witness_diagnostics_experiment,
 )
 from cem.sip.experiments.return_moments import sip_return_moments_experiment
+from cem.sip.experiments.variance_trap import sip_variance_trap_experiment
 
 experiments: dict[str, Experiment] = {
     experiment.name: experiment
@@ -49,5 +50,6 @@ experiments: dict[str, Experiment] = {
         sip_inherited_precision_experiment,
         sip_return_moments_experiment,
         sip_causal_value_experiment,
+        sip_variance_trap_experiment,
     ]
 }

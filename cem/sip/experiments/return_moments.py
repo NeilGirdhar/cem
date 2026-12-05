@@ -11,6 +11,7 @@ import equinox as eqx
 import jax
 import jax.numpy as jnp
 import numpy as np
+from efax import NormalVP
 from optuna.distributions import FloatDistribution, IntDistribution
 from tjax import JaxRealArray, RngStream
 from tjax.dataclasses import field
@@ -77,6 +78,11 @@ class ReturnMomentsModel(TDTrajectoryModel):
             scenario=scenario,
         )
 
+    def state_predictions(self) -> NormalVP:
+        """Return the predicted return at each state, with a leading state axis."""
+        probes = state_predictor(jnp.arange(self.scenario.states), self.scenario.states)
+        return jax.vmap(self.prediction_map.infer)(probes.observation).to_variance_parametrization()
+
     @override
     def infer(
         self,
@@ -95,10 +101,7 @@ class ReturnMomentsModel(TDTrajectoryModel):
         def mean(values: list[JaxRealArray]) -> JaxRealArray:
             return jnp.mean(jnp.stack(values))
 
-        probes = state_predictor(jnp.arange(self.scenario.states), self.scenario.states)
-        prediction = jax.vmap(self.prediction_map.infer)(
-            probes.observation
-        ).to_variance_parametrization()
+        prediction = self.state_predictions()
         configuration = ReturnMomentsConfiguration(
             predicted_means=prediction.mean[:, 0],
             predicted_variances=prediction.variance[:, 0],
