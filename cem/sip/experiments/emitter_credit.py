@@ -1,7 +1,7 @@
 """Emitter and credit experiments: whether credit moves observations along their causal effects.
 
-See `sip.md`, tests 9–12. Test 10 has two commands, `sip-inherited-credit` and
-`sip-inherited-credit-limits`.
+See `sip.md`, tests 9–12 and the follow-up to test 13. Test 10 has two commands,
+`sip-inherited-credit` and `sip-inherited-credit-limits`.
 """
 
 import math
@@ -41,7 +41,7 @@ from cem.sip.credit import (
 from cem.sip.emitter import Emitter, ObservationCoordinates
 from cem.sip.messages import InstrumentedMessage
 
-from .common import SEED_COUNT, SeededExperiment, bar_chart, seed_runs
+from .common import SEED_COUNT, SeededExperiment, bar_chart, seed_runs, with_output_weight
 from .datasets import (
     FEATURE_OBSERVATION_VARIANCE,
     DirectCreditProblem,
@@ -68,13 +68,15 @@ class DirectCreditConfiguration(NodeConfiguration):
     mean with respect to the parameters. The instrument is the noised instrument's mean before
     gain, and the substrate is the predictor substrate's mean, zero when the substrate is empty.
     The quadratic moment is the goal moment map's quadratic moment per unit of gain, and the
-    quadratic experiment is the squared instrument mean less the expected total variance.
+    quadratic experiment is the squared instrument mean less the expected total variance. The local
+    variance is the variance of the emitter's local draw.
     """
 
     gain: JaxRealArray  # scalar
     value: JaxRealArray  # scalar
     goal: JaxRealArray  # scalar
     goal_residual: JaxRealArray  # scalar
+    local_variance: JaxRealArray  # scalar
     mean_credit: JaxRealArray  # (p,)
     moment_credit: JaxRealArray  # (p,)
     shrinkage_credit: JaxRealArray  # (p,)
@@ -90,16 +92,6 @@ def _flatten(parameters: eqx.Module) -> JaxRealArray:
     return jnp.concatenate([jnp.ravel(leaf) for leaf in tree.leaves(parameters)])
 
 
-def _with_output_weight(
-    projection: GaussianNeuralProjection, weight: float
-) -> GaussianNeuralProjection:
-    """Return the one-layer projection with its weight set, keeping its other initial values."""
-    (layer,) = projection.layers
-    return eqx.tree_at(
-        lambda p: p.layers[0].weight.value, projection, jnp.full_like(layer.weight.value, weight)
-    )
-
-
 class _Measurement(eqx.Module):
     """One emission's credit measurements and the losses that fit its maps.
 
@@ -107,7 +99,8 @@ class _Measurement(eqx.Module):
     instrument's mean before gain, and the substrate is the predictor substrate's mean. The goal
     moment and the quadratic moment are the goal moment map's estimates from that substrate, per
     unit of gain, and the quadratic experiment is the squared instrument mean less the expected
-    total variance. Each vector flattens the observation map's trainable parameters in leaf order:
+    total variance. The local variance is the variance of the emitter's local draw. Each vector
+    flattens the observation map's trainable parameters in leaf order:
     - mean credit is the goal residual times the per-emission mean drift, the rule that moment
       credit replaced;
     - moment credit is the pulled-back gain times the goal moment, which the emitter records;
@@ -128,6 +121,7 @@ class _Measurement(eqx.Module):
     goal_moment: JaxRealArray  # scalar
     quadratic_moment: JaxRealArray  # scalar
     quadratic_experiment: JaxRealArray  # scalar
+    local_variance: JaxRealArray  # scalar
     mean_credit: JaxRealArray  # (p,)
     moment_credit: JaxRealArray  # (p,)
     mean_drift: JaxRealArray  # (p,)
@@ -197,6 +191,7 @@ def _measure_credit(
         goal_moment=emitter.credit.goal_moments(substrate)[0][0],
         quadratic_moment=emitter.credit.goal_moments(substrate)[1][0],
         quadratic_experiment=emission.credit_emission.retained.quadratic_experiment[0],
+        local_variance=emission.local_variance[0],
         mean_credit=goal_residual * mean_drift,
         moment_credit=pull_back_mean(emission.credit_emission.moment_contribution),
         mean_drift=mean_drift,
@@ -255,9 +250,9 @@ class DirectCreditModel(Model):
             )
 
         return DirectCreditModel(
-            observation_map=_with_output_weight(projection(), observation_weight),
-            instrument_map=_with_output_weight(projection(), 0.0),
-            desired_variance_map=_with_output_weight(projection(), 0.0),
+            observation_map=with_output_weight(projection(), observation_weight),
+            instrument_map=with_output_weight(projection(), 0.0),
+            desired_variance_map=with_output_weight(projection(), 0.0),
             goal_baseline_map=projection(),
             goal_moment_map=projection(out_features=3),
             scenario=scenario,
@@ -311,6 +306,7 @@ class DirectCreditModel(Model):
             substrate=jnp.zeros(()),
             quadratic_moment=measurement.quadratic_moment,
             quadratic_experiment=measurement.quadratic_experiment,
+            local_variance=measurement.local_variance,
         )
         return ModelResult(
             loss=measurement.credit_map_loss,
@@ -587,8 +583,9 @@ class InheritedCreditModel(Model):
     The observation map is affine in the observation content with weight 1, so the raw mean
     tracks the parent's value plus the confounder. Its bias makes the gain-weighted raw mean zero,
     where mean shrinkage would hold it. The gain-weighted instrument loss then centres the fitted
-    instrument too, as the mean-credit argument assumes. The emitter injects no noise; the
-    instrument map predicts the raw observation from the parent's instrument. Training fits that
+    instrument too, as the mean-credit argument assumes. The instrument map predicts the raw
+    observation from the parent's instrument. A non-controllable emitter injects no noise, and a
+    controllable one tops up its local variance to the desired variance. Training fits that
     first stage and the credit maps, and holds the observation map fixed. Each sample defines its
     own goal, so the model can keep training when the goal changes.
     """
@@ -598,17 +595,22 @@ class InheritedCreditModel(Model):
     desired_variance_map: GaussianNeuralProjection
     goal_baseline_map: GaussianNeuralProjection
     goal_moment_map: GaussianNeuralProjection
+    controllable: bool = eqx.field(static=True, default=False)
 
     @classmethod
     def create(
-        cls, scenario: InheritedCreditScenario, *, streams: Mapping[str, RngStream]
+        cls,
+        scenario: InheritedCreditScenario,
+        *,
+        controllable: bool = False,
+        streams: Mapping[str, RngStream],
     ) -> InheritedCreditModel:
         def projection(out_features: int = 1) -> GaussianNeuralProjection:
             return GaussianNeuralProjection.create(
                 in_features=1, out_features=out_features, streams=streams
             )
 
-        observation_map = _with_output_weight(projection(), 1.0)
+        observation_map = with_output_weight(projection(), 1.0)
         centre = NormalPP(
             jnp.full(1, scenario.gain_weighted_content_mean()),
             jnp.full(1, 1.0 / FEATURE_OBSERVATION_VARIANCE),
@@ -626,17 +628,18 @@ class InheritedCreditModel(Model):
             desired_variance_map=projection(),
             goal_baseline_map=projection(),
             goal_moment_map=projection(out_features=3),
+            controllable=controllable,
         )
 
     def emitter(self) -> Emitter:
-        """Assemble a non-controllable emitter from the maps."""
+        """Assemble the emitter from the maps."""
         credit = Credit.from_maps(self.goal_baseline_map, self.goal_moment_map)
         return Emitter.from_maps(
             observation_map=self.observation_map,
             instrument_map=self.instrument_map,
             desired_variance_map=self.desired_variance_map,
             credit=credit,
-            controllable=False,
+            controllable=self.controllable,
         )
 
     @override
@@ -678,6 +681,7 @@ class InheritedCreditModel(Model):
             moment_credit=measurement.moment_credit,
             quadratic_moment=measurement.quadratic_moment,
             quadratic_experiment=measurement.quadratic_experiment,
+            local_variance=measurement.local_variance,
             goal_derivative=observation.sample.goal_derivative(measurement.value),
         )
         return ModelResult(
@@ -832,6 +836,7 @@ class InheritedCreditSolver(Solver[InheritedCreditProblem]):
 
     _: KW_ONLY
     scenario: InheritedCreditScenario = eqx.field(default_factory=InheritedCreditScenario)
+    controllable: bool = eqx.field(static=True, default=False)
     training_examples: int = int_field(default=8192, domain=IntDistribution(1, 1 << 14, log=True))
     learning_rate: float = float_field(
         default=0.001, domain=FloatDistribution(1e-4, 1.0, log=True), optimize=True
@@ -851,7 +856,9 @@ class InheritedCreditSolver(Solver[InheritedCreditProblem]):
         *,
         streams: Mapping[str, RngStream],
     ) -> Model:
-        return InheritedCreditModel.create(self.scenario, streams=streams)
+        return InheritedCreditModel.create(
+            self.scenario, controllable=self.controllable, streams=streams
+        )
 
 
 class InheritedCreditPlotter(Plotter):
@@ -1103,8 +1110,11 @@ class PrecisionCreditScores:
     The lower and upper fixed points restrict moment credit to emissions whose substrate is
     negative or nonnegative. The miscentring is the mean quadratic experiment, and the shrinkage
     is Var(c) / E[c²], the factor by which miscentring scales the fixed point. The predicted
-    moment is -k Var(c) / 2 for the goal's curvature k. The first-stage slope regresses the
-    emitted value on the instrument.
+    moment is -k Var(c) / 2 for the goal's curvature k. The first-stage slope b regresses the
+    emitted value on the instrument, so the goal's curvature in the instrument's units is k b².
+    The calibrated fixed point replaces the fitted moment by -k b² c² / 2, the moment of a goal
+    with exactly that curvature, so it is the curvature biased toward the prior by shrinkage alone.
+    The local noise fraction is the fraction of emissions whose local draw has positive variance.
     """
 
     curvature: float
@@ -1117,6 +1127,8 @@ class PrecisionCreditScores:
     quadratic_moment: float
     predicted_quadratic_moment: float
     first_stage_slope: float
+    calibrated_fixed_point: float
+    local_noise_fraction: float
 
 
 def score_precision_credit_run(run: Run, curvature: float) -> PrecisionCreditScores:
@@ -1140,6 +1152,8 @@ def score_precision_credit_run(run: Run, curvature: float) -> PrecisionCreditSco
     centred_contribution = contribution - features @ coefficients
     variance = float(np.var(experiment))
     second_moment = float(np.mean(np.square(experiment)))
+    slope = _slope(value, instrument)
+    calibrated_moment = -0.5 * curvature * slope**2 * np.square(experiment)
     return PrecisionCreditScores(
         curvature=curvature,
         fixed_point=_precision_fixed_point(numerator, denominator),
@@ -1156,7 +1170,11 @@ def score_precision_credit_run(run: Run, curvature: float) -> PrecisionCreditSco
         shrinkage=variance / second_moment if second_moment > 0.0 else math.nan,
         quadratic_moment=float(np.mean(moment)),
         predicted_quadratic_moment=-0.5 * curvature * variance,
-        first_stage_slope=_slope(value, instrument),
+        first_stage_slope=slope,
+        calibrated_fixed_point=_precision_fixed_point(
+            numerator - gain * moment + gain * calibrated_moment, denominator
+        ),
+        local_noise_fraction=float(np.mean(scalars(samples.local_variance) > 0.0)),
     )
 
 
@@ -1332,7 +1350,7 @@ class SharedParameterModel(Model):
                 in_features=1, out_features=out_features, streams=streams
             )
 
-        observation_map = _with_output_weight(projection(), 0.0)
+        observation_map = with_output_weight(projection(), 0.0)
         observation_map = eqx.tree_at(
             lambda p: p.layers[0].bias.value,
             observation_map,
@@ -1340,8 +1358,8 @@ class SharedParameterModel(Model):
         )
         return SharedParameterModel(
             observation_map=observation_map,
-            instrument_map=_with_output_weight(projection(), 0.0),
-            desired_variance_map=_with_output_weight(projection(), 0.0),
+            instrument_map=with_output_weight(projection(), 0.0),
+            desired_variance_map=with_output_weight(projection(), 0.0),
             goal_baseline_map=projection(),
             goal_moment_map=projection(out_features=3),
             scenario=scenario,
@@ -1650,3 +1668,67 @@ class SharedParameterExperiment(SeededExperiment):
 
 
 sip_shared_parameter_credit_experiment = SharedParameterExperiment()
+
+
+CONTROLLABLE_CURVATURE = "Curvature 1"
+CONTROLLABLE_SHALLOW_CURVATURE = "Curvature 0.25"
+
+
+def _inherited_only(goal_curvature: float) -> InheritedCreditScenario:
+    """Return an inherited scenario at a fixed substrate whose parent's noise avoids zero.
+
+    The parent's noise is at least 1.5 in magnitude, so every squared inherited displacement
+    exceeds the child's desired variance, about one, and the child adds no noise of its own.
+    """
+    return InheritedCreditScenario(
+        goal_offset=_GOAL_OFFSET,
+        goal_curvature=goal_curvature,
+        context_scale=0.0,
+        noise_floor=1.5,
+    )
+
+
+INHERITED_PRECISION_SCENARIOS = {
+    CONTROLLABLE_CURVATURE: _inherited_only(-1.0),
+    CONTROLLABLE_SHALLOW_CURVATURE: _inherited_only(-0.25),
+}
+
+
+class InheritedPrecisionExperiment(SeededExperiment):
+    """Test 13's follow-up: whether precision calibrates from inherited experiments alone.
+
+    A controllable child inherits its parent's experiments at a fixed substrate. Every squared
+    inherited displacement differs and exceeds the child's desired variance, so the child adds no
+    local noise, and its quadratic experiments come entirely from its parent. Its goal curves down
+    along its value with curvature 1 or 0.25. Precision credit should settle at that curvature in
+    the instrument's units, biased toward the prior only by shrinkage.
+    """
+
+    def __init__(
+        self, solver: InheritedCreditSolver | None = None, *, seeds: int = SEED_COUNT
+    ) -> None:
+        solver = InheritedCreditSolver() if solver is None else solver
+        super().__init__(
+            name="sip-inherited-precision",
+            variants=[
+                Variant(
+                    label=condition,
+                    solver=replace(solver, scenario=scenario, controllable=True),
+                )
+                for condition, scenario in INHERITED_PRECISION_SCENARIOS.items()
+            ],
+            plotters=[
+                PrecisionCreditPlotter(
+                    name="inherited-precision-fixed-points",
+                    title="Precision fixed points from inherited experiments",
+                    curvatures={
+                        condition: -scenario.goal_curvature
+                        for condition, scenario in INHERITED_PRECISION_SCENARIOS.items()
+                    },
+                )
+            ],
+            sweep=[{"seed": seed} for seed in range(seeds)],
+        )
+
+
+sip_inherited_precision_experiment = InheritedPrecisionExperiment()

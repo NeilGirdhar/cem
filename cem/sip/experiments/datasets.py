@@ -21,6 +21,7 @@ from .scenarios import (
     InheritedCreditScenario,
     InstrumentChainSample,
     InstrumentChainScenario,
+    NoiseGenerationScenario,
     SharedParameterScenario,
 )
 
@@ -356,4 +357,51 @@ class SharedParameterProblem(Problem):
     @override
     def extract_observation(self, state: ProblemState) -> SharedParameterState:
         assert isinstance(state, SharedParameterState)
+        return state
+
+
+# The noise generation feature's observation content, away from zero so that a raw mean that the
+# noise leaves unchanged differs from an absent one.
+_NOISE_GENERATION_CONTENT = 1.0
+
+
+class NoiseGenerationState(ProblemState):
+    """A controllable feature's observation content, predictor, and gain, all precise.
+
+    The predictor's observation and instrument are both the scenario's predictor instrument: the
+    parents emit their displacement on top of a zero value.
+    """
+
+    content: NormalNP  # (1,)
+    predictor: InstrumentedMessage  # (1,)
+    gain: NormalNP  # (1,)
+
+
+class NoiseGenerationDataSource(DataSource):
+    """Present the same context in every example; the local draw supplies the variation."""
+
+    scenario: NoiseGenerationScenario
+
+    @override
+    def initial_problem_state(self, example_key: KeyArray) -> NoiseGenerationState:
+        displacement = _precise(jnp.full(1, self.scenario.predictor_instrument))
+        return NoiseGenerationState(
+            content=_precise(jnp.full(1, _NOISE_GENERATION_CONTENT)),
+            predictor=InstrumentedMessage(observation=displacement, instrument=displacement),
+            gain=_precise(jnp.full(1, self.scenario.gain)),
+        )
+
+
+class NoiseGenerationProblem(Problem):
+    """Resample a controllable feature's local noise in a fixed context."""
+
+    scenario: NoiseGenerationScenario
+
+    @override
+    def create_data_source(self, *, inference: bool = False) -> NoiseGenerationDataSource:
+        return NoiseGenerationDataSource(self.scenario)
+
+    @override
+    def extract_observation(self, state: ProblemState) -> NoiseGenerationState:
+        assert isinstance(state, NoiseGenerationState)
         return state

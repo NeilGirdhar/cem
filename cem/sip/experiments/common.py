@@ -5,9 +5,13 @@ from dataclasses import replace
 from statistics import fmean, pstdev
 from typing import Any, override
 
+import equinox as eqx
+import jax.numpy as jnp
+
 from cem.framework.plotter import Experiment, Run, Variant
 from cem.framework.plotter.plotter import PlottedSeries
 from cem.framework.solver import Solver
+from cem.npn.gaussian import GaussianNeuralProjection
 
 SEED_COUNT = 5
 
@@ -19,6 +23,16 @@ def reference_seed(seed: int) -> int:
     held-out samples (seed 200 + seed), so a reference fitted on it is scored out of sample.
     """
     return 300 + seed
+
+
+def with_output_weight(
+    projection: GaussianNeuralProjection, weight: float
+) -> GaussianNeuralProjection:
+    """Return the one-layer projection with its weight set, keeping its other initial values."""
+    (layer,) = projection.layers
+    return eqx.tree_at(
+        lambda p: p.layers[0].weight.value, projection, jnp.full_like(layer.weight.value, weight)
+    )
 
 
 def seed_runs(runs: Sequence[Run], label: str) -> list[Run]:

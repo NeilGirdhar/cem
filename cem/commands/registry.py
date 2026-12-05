@@ -7,6 +7,7 @@ from cem.sip.experiments.emitter_credit import (
     sip_direct_credit_experiment,
     sip_inherited_credit_experiment,
     sip_inherited_credit_limits_experiment,
+    sip_inherited_precision_experiment,
     sip_precision_credit_experiment,
     sip_shared_parameter_credit_experiment,
 )
@@ -15,6 +16,7 @@ from cem.sip.experiments.instruments import (
     sip_inherited_instrument_experiment,
     sip_instrument_depth_experiment,
 )
+from cem.sip.experiments.noise_generation import sip_noise_generation_experiment
 from cem.sip.experiments.prediction import (
     sip_causal_mean_experiment,
     sip_causal_variance_experiment,
@@ -41,5 +43,7 @@ experiments: dict[str, Experiment] = {
         sip_inherited_credit_limits_experiment,
         sip_precision_credit_experiment,
         sip_shared_parameter_credit_experiment,
+        sip_noise_generation_experiment,
+        sip_inherited_precision_experiment,
     ]
 }

@@ -37,13 +37,16 @@ type _ObservationProjection = CotangentTraining[
 class EmitterEmission(SIPLossOutputs):
     """The outgoing message and the training data and losses available at emission.
 
-    `variation_loss` sums the instrument loss and the desired variance loss, which fit the
-    inherited instrument and the desired variance. The loss holds every term that needs no goal:
-    the variation loss, the observation credit at unit scale, and the total variance loss.
+    The noised observation and noised instrument are the raw observation and inherited instrument
+    after local noise and before gain. `variation_loss` sums the instrument loss and the desired
+    variance loss, which fit the inherited instrument and the desired variance. The loss holds
+    every term that needs no goal: the variation loss, the observation credit at unit scale, and
+    the total variance loss.
     """
 
     message: InstrumentedMessage
     raw_observation: NormalNP
+    noised_observation: NormalNP
     noised_instrument: NormalNP
     local_variance: JaxRealArray
     variation_loss: JaxRealArray  # scalar
@@ -147,6 +150,7 @@ class Emitter(eqx.Module):
         return EmitterEmission(
             message=message,
             raw_observation=raw_observation,
+            noised_observation=noised_raw_observation,
             noised_instrument=noised_instrument,
             local_variance=local_variance,
             variation_loss=variation_loss,

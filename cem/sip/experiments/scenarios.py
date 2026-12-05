@@ -445,7 +445,8 @@ class InheritedCreditScenario(eqx.Module):
 
     Where the context is nonnegative, the slope can change to an upper causal effect, and the
     parent's noise can shrink to an upper noise scale, so that the substrate's upper half sees
-    weaker experiments or none.
+    weaker experiments or none. A context scale of zero fixes the substrate. A noise floor f moves
+    each noise draw z away from zero to sign(z) (f + |z|), so every squared displacement exceeds f².
 
     The gain is base + κ tanh(D) + γ̃, where D is the confounder V or the context C, and the gain
     instrument γ̃ is drawn uniformly from [-w, w] independently of everything else. The defaults
@@ -459,6 +460,8 @@ class InheritedCreditScenario(eqx.Module):
     goal_noise_scale: float = eqx.field(static=True, default=0.5)
     goal_offset: float = eqx.field(static=True, default=0.0)  # c
     upper_noise_scale: float = eqx.field(static=True, default=1.0)  # parent's noise where C ≥ 0
+    context_scale: float = eqx.field(static=True, default=1.0)
+    noise_floor: float = eqx.field(static=True, default=0.0)  # f
     base_gain: float = eqx.field(static=True, default=1.0)
     gain_confounding: float = eqx.field(static=True, default=0.0)  # κ
     gain_noise_width: float = eqx.field(static=True, default=0.0)  # w
@@ -471,7 +474,7 @@ class InheritedCreditScenario(eqx.Module):
 
     def sample(self, key: KeyArray) -> InheritedCreditSample:
         context_key, confounder_key, noise_key, goal_key, gain_key = jr.split(key, 5)
-        context = jr.normal(context_key, ())
+        context = self.context_scale * jr.normal(context_key, ())
         confounder = jr.normal(confounder_key, ())
         driver = context if self.gain_reads_context else confounder
         width = self.gain_noise_width
@@ -481,10 +484,12 @@ class InheritedCreditScenario(eqx.Module):
             self.causal_effect if self.upper_causal_effect is None else self.upper_causal_effect
         )
         goal_noise = self.goal_noise_scale * jr.normal(goal_key, ())
+        noise = jr.normal(noise_key, ())
+        noise = jnp.sign(noise) * (self.noise_floor + jnp.abs(noise))
         return InheritedCreditSample(
             context=context,
             confounder=confounder,
-            injected_noise=jnp.where(upper, self.upper_noise_scale, 1.0) * jr.normal(noise_key, ()),
+            injected_noise=jnp.where(upper, self.upper_noise_scale, 1.0) * noise,
             goal_noise=goal_noise,
             gain_noise=gain_noise,
             gain=self.base_gain + self.gain_confounding * jnp.tanh(driver) + gain_noise,
@@ -542,3 +547,17 @@ class SharedParameterScenario(eqx.Module):
     def causal_effect(self) -> float:
         """Return the goal's derivative with respect to the shared weight."""
         return float(np.vecdot(np.asarray(self.goal_weights), np.asarray(self.step_signs)))
+
+
+class NoiseGenerationScenario(eqx.Module):
+    """A controllable feature's fixed context: its parents' instrument, desired variance, and gain.
+
+    The predictor instrument is the parents' experimental displacement, which an identity
+    instrument map carries into the inherited instrument's mean μ̃_inh. A constant desired variance
+    map sets V_desired. The emitter then tops up the local variance to max(0, V_desired - μ̃²_inh).
+    The gain scales the outgoing message's evidence after the noise.
+    """
+
+    predictor_instrument: float = eqx.field(static=True, default=0.0)
+    desired_variance: float = eqx.field(static=True, default=1.0)
+    gain: float = eqx.field(static=True, default=0.5)
