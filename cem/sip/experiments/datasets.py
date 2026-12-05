@@ -2,9 +2,10 @@
 
 from typing import override
 
+import jax
 import jax.numpy as jnp
 from efax import NormalNP, NormalPP
-from tjax import JaxRealArray, KeyArray
+from tjax import JaxArray, JaxRealArray, KeyArray
 
 from cem.framework.problem import DataSource, Problem
 from cem.framework.problem.data_source import ProblemObservation, ProblemState
@@ -21,6 +22,8 @@ from .scenarios import (
     InheritedCreditScenario,
     InstrumentChainSample,
     InstrumentChainScenario,
+    MarkovRewardSample,
+    MarkovRewardScenario,
     NoiseGenerationScenario,
     SharedParameterScenario,
 )
@@ -404,4 +407,71 @@ class NoiseGenerationProblem(Problem):
     @override
     def extract_observation(self, state: ProblemState) -> NoiseGenerationState:
         assert isinstance(state, NoiseGenerationState)
+        return state
+
+
+# The precision of an observation that the TD-error circuit should treat as certain. Its variance,
+# 1e-8, is negligible beside every return variance.
+_CERTAIN_PRECISION = 1e8
+
+
+def _certain(values: JaxRealArray) -> NormalNP:
+    """Return a practically certain observation of the values."""
+    return NormalPP(values, jnp.full_like(values, _CERTAIN_PRECISION)).to_nat()
+
+
+class ReturnMomentsState(ProblemState):
+    """A trajectory's reward feature inputs at each step, with a leading step axis.
+
+    The predictor observes the state as a precise one-hot vector. Its instruments are certain
+    zeros, the context in which both centred witnesses vanish, so purification stays inactive. The
+    reward observation is practically certain.
+    """
+
+    predictor: InstrumentedMessage  # (steps + 1, states)
+    reward: NormalNP  # (steps + 1, 1)
+    sample: MarkovRewardSample
+
+
+def state_predictor(states: JaxArray, count: int) -> InstrumentedMessage:
+    """Return the predictor that reveals each state as a precise one-hot vector.
+
+    The leading axes follow `states`, and the last axis has one entry per state.
+    """
+    one_hot = jax.nn.one_hot(states, count, dtype=jnp.float64)
+    return InstrumentedMessage(
+        observation=_precise(one_hot), instrument=_certain(jnp.zeros_like(one_hot))
+    )
+
+
+class ReturnMomentsDataSource(DataSource):
+    """Draw fresh trajectories from the Markov reward process."""
+
+    scenario: MarkovRewardScenario
+
+    @override
+    def initial_problem_state(self, example_key: KeyArray) -> ReturnMomentsState:
+        sample = self.scenario.sample(example_key)
+        return ReturnMomentsState(
+            predictor=state_predictor(sample.states, self.scenario.states),
+            reward=_certain(sample.rewards[:, jnp.newaxis]),
+            sample=sample,
+        )
+
+
+class ReturnMomentsProblem(Problem):
+    """Predict the return of a Markov reward process from its state.
+
+    Training and inference draw from the same process, with independent trajectories.
+    """
+
+    scenario: MarkovRewardScenario
+
+    @override
+    def create_data_source(self, *, inference: bool = False) -> ReturnMomentsDataSource:
+        return ReturnMomentsDataSource(self.scenario)
+
+    @override
+    def extract_observation(self, state: ProblemState) -> ReturnMomentsState:
+        assert isinstance(state, ReturnMomentsState)
         return state

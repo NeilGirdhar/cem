@@ -24,6 +24,7 @@ from cem.sip.experiments.prediction import (
     sip_nonlinear_effect_experiment,
     sip_witness_diagnostics_experiment,
 )
+from cem.sip.experiments.return_moments import sip_return_moments_experiment
 
 experiments: dict[str, Experiment] = {
     experiment.name: experiment
@@ -45,5 +46,6 @@ experiments: dict[str, Experiment] = {
         sip_shared_parameter_credit_experiment,
         sip_noise_generation_experiment,
         sip_inherited_precision_experiment,
+        sip_return_moments_experiment,
     ]
 }

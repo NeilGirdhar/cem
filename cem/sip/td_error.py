@@ -46,6 +46,7 @@ class TDError(eqx.Module):
     prediction_map: GaussianNeuralProjection
     witnesses: Witnesses
     discount: FixedParameter[JaxRealArray]  # scalar
+    uncertainty_weight: FixedParameter[JaxRealArray]  # scalar
     last_predictor_index: eqx.nn.StateIndex[InstrumentedMessage]
 
     @classmethod
@@ -71,6 +72,9 @@ class TDError(eqx.Module):
                 streams=streams,
             ),
             discount=FixedParameter(jnp.asarray(td_settings.discount, dtype=jnp.float64)),
+            uncertainty_weight=FixedParameter(
+                jnp.asarray(td_settings.uncertainty_weight, dtype=jnp.float64)
+            ),
             last_predictor_index=eqx.nn.StateIndex(InstrumentedMessage.initial(predictor_features)),
         )
 
@@ -88,7 +92,8 @@ class TDError(eqx.Module):
         Evaluate the prediction and both witnesses on the stored predictor so the witnesses test
         the instruments associated with the prediction being scored. Return the difference between
         the target mean and the delayed prediction mean as advantage, and save the current
-        predictor for the next step. Reward features have unit gain.
+        predictor for the next step. Reward features have unit gain. The loss weights the
+        uncertainty loss by the uncertainty weight.
         """
         delayed = state.get(self.last_predictor_index)
         delayed_prediction = self._predict(delayed.observation)
@@ -112,7 +117,9 @@ class TDError(eqx.Module):
             reconstruction_loss=reconstruction_loss,
             uncertainty_loss=uncertainty_loss,
             objectives=objectives,
-            loss=reconstruction_loss + uncertainty_loss + objectives.loss,
+            loss=reconstruction_loss
+            + self.uncertainty_weight.value * uncertainty_loss
+            + objectives.loss,
         )
 
     def _predict(self, predictor_observations: NormalNP) -> NormalNP:

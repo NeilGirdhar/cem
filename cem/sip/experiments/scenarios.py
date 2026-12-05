@@ -5,7 +5,7 @@ import jax
 import jax.numpy as jnp
 import jax.random as jr
 import numpy as np
-from tjax import JaxRealArray, KeyArray
+from tjax import JaxArray, JaxRealArray, KeyArray
 
 
 class InstrumentChainSample(eqx.Module):
@@ -561,3 +561,128 @@ class NoiseGenerationScenario(eqx.Module):
     predictor_instrument: float = eqx.field(static=True, default=0.0)
     desired_variance: float = eqx.field(static=True, default=1.0)
     gain: float = eqx.field(static=True, default=0.5)
+
+
+class MarkovRewardSample(eqx.Module):
+    """One trajectory of a Markov reward process: its states and the reward on arriving at each.
+
+    The first state is drawn from the stationary distribution, so its arrival reward is drawn as
+    if the chain had arrived there too.
+    """
+
+    states: JaxArray  # (steps + 1,), integer
+    rewards: JaxRealArray  # (steps + 1,)
+
+
+class MarkovRewardScenario(eqx.Module):
+    """A Markov reward process whose return moments are known.
+
+    The chain moves from state s to s' with probability P(s, s') and, on arriving at s', pays the
+    reward R(s') + σ(s') ξ for a standard normal ξ. The return from s is Y(s) = r' + γ Y(s'), whose
+    mean V and variance M solve the Bellman equations
+
+        V(s) = Σ_s' P(s, s') (R(s') + γ V(s')),
+        M(s) = Σ_s' P(s, s') (σ(s')² + (R(s') + γ V(s') - V(s))² + γ² M(s')).
+
+    The defaults give the states different return means and variances.
+    """
+
+    transitions: tuple[tuple[float, ...], ...] = eqx.field(
+        static=True,
+        default=(
+            (0.0, 0.5, 0.5, 0.0),
+            (0.2, 0.0, 0.0, 0.8),
+            (0.0, 0.0, 0.5, 0.5),
+            (1.0, 0.0, 0.0, 0.0),
+        ),
+    )
+    reward_means: tuple[float, ...] = eqx.field(static=True, default=(0.0, 1.0, 0.0, -1.0))
+    reward_scales: tuple[float, ...] = eqx.field(static=True, default=(0.0, 0.0, 1.0, 0.5))
+    discount: float = eqx.field(static=True, default=0.8)
+    steps: int = eqx.field(static=True, default=16)
+
+    def __check_init__(self) -> None:  # ruff:ignore[bad-dunder-method-name]
+        transitions = np.asarray(self.transitions)
+        states = len(self.reward_means)
+        if transitions.shape != (states, states) or len(self.reward_scales) != states:
+            msg = "The transitions, reward means, and reward scales must cover the same states"
+            raise ValueError(msg)
+        if np.any(transitions < 0) or not np.allclose(transitions.sum(axis=1), 1.0):
+            msg = "Each row of the transitions must be a probability distribution"
+            raise ValueError(msg)
+        if not 0.0 <= self.discount < 1.0:
+            msg = "The discount must lie in [0, 1)"
+            raise ValueError(msg)
+
+    @property
+    def states(self) -> int:
+        return len(self.reward_means)
+
+    def stationary_distribution(self) -> np.ndarray:
+        """Return the distribution that the transitions leave unchanged."""
+        transitions = np.asarray(self.transitions)
+        values, vectors = np.linalg.eig(transitions.T)
+        vector = np.real(vectors[:, np.argmin(np.abs(values - 1.0))])
+        return vector / vector.sum()
+
+    def return_means(self) -> np.ndarray:
+        """Return V, the expected return from each state."""
+        transitions = np.asarray(self.transitions)
+        expected_reward = transitions @ np.asarray(self.reward_means)
+        return np.linalg.solve(np.eye(self.states) - self.discount * transitions, expected_reward)
+
+    def penalized_variances(self, uncertainty_weight: float) -> np.ndarray:
+        """Return the predicted variances that the TD fit settles at under an uncertainty loss.
+
+        At state s, with the predicted mean at V, the bootstrap target's expected second moment
+        about the prediction is S(s) = Σ_s' P(s, s') (σ(s')² + (R(s') + γ V(s') - V(s))² + γ² v(s'))
+        for predicted variances v. Minimizing the expected cross-entropy plus λ v(s) over v(s)
+        gives 1 / (2 v) - S / (2 v²) + λ = 0, so v = (√(1 + 8 λ S) - 1) / (4 λ), which is S when
+        λ = 0. Iterating this map converges because it contracts by at most γ². With λ = 0, the
+        fixed point is the return variance M.
+        """
+        transitions = np.asarray(self.transitions)
+        means = self.return_means()
+        reward_means = np.asarray(self.reward_means)
+        deviation = reward_means + self.discount * means - means[:, np.newaxis]
+        immediate = transitions @ np.square(self.reward_scales) + np.sum(
+            transitions * np.square(deviation), axis=1
+        )
+        variances = np.zeros(self.states)
+        for _ in range(10_000):
+            second_moment = immediate + self.discount**2 * (transitions @ variances)
+            if uncertainty_weight == 0.0:
+                updated = second_moment
+            else:
+                updated = (np.sqrt(1.0 + 8.0 * uncertainty_weight * second_moment) - 1.0) / (
+                    4.0 * uncertainty_weight
+                )
+            if np.allclose(updated, variances, rtol=0.0, atol=1e-14):
+                break
+            variances = updated
+        return variances
+
+    def return_variances(self) -> np.ndarray:
+        """Return M, the variance of the return from each state."""
+        return self.penalized_variances(0.0)
+
+    def sample(self, key: KeyArray) -> MarkovRewardSample:
+        start_key, move_key, reward_key = jr.split(key, 3)
+        start = jr.choice(start_key, self.states, p=jnp.asarray(self.stationary_distribution()))
+        log_transitions = jnp.log(jnp.asarray(self.transitions))
+
+        def move(state: JaxArray, move_key: KeyArray) -> tuple[JaxArray, JaxArray]:
+            following = jr.categorical(move_key, log_transitions[state])
+            return following, following
+
+        _, following = jax.lax.scan(move, start, jr.split(move_key, self.steps))
+        states = jnp.concatenate([start[jnp.newaxis], following])
+        noise = jr.normal(reward_key, states.shape)
+        rewards = (
+            jnp.asarray(self.reward_means)[states] + jnp.asarray(self.reward_scales)[states] * noise
+        )
+        return MarkovRewardSample(states=states, rewards=rewards)
+
+    def samples(self, key: KeyArray, examples: int) -> MarkovRewardSample:
+        """Return independent trajectories, each field with a leading axis of length `examples`."""
+        return jax.vmap(self.sample)(jr.split(key, examples))

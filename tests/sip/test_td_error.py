@@ -150,6 +150,23 @@ def test_uncertainty_loss_trains_prediction_map(
     assert jnp.any(jnp.abs(grads.prediction_map.layers[-1].weight.value) > 0)
 
 
+@pytest.mark.parametrize("uncertainty_weight", [0.0, 0.5])
+def test_uncertainty_weight_scales_uncertainty_loss(
+    streams: Mapping[str, RngStream], uncertainty_weight: float
+) -> None:
+    td = TDError.create(
+        2,
+        predictor_features=2,
+        td_settings=TDSettings(uncertainty_weight=uncertainty_weight),
+        streams=streams,
+    )
+    _, out = td.step(**_inputs(2), state=eqx.nn.State(td), streams=streams, inference=True)
+    expected = (
+        out.reconstruction_loss + uncertainty_weight * out.uncertainty_loss + out.objectives.loss
+    )
+    assert out.loss == pytest.approx(float(expected))
+
+
 _WITNESS_MAPS = ("integral_map", "proportional_map")
 _WITNESS_LOSSES = ("integral_witness_objective", "proportional_witness_objective")
 

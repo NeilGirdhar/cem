@@ -32,9 +32,21 @@ class MismatchSettings(PurificationSettings):
 
 @dataclass(frozen=True, kw_only=True)
 class TDSettings(PurificationSettings):
-    """Purification settings for the TD-error circuit, and its discount."""
+    """Purification settings for the TD-error circuit, its discount, and its uncertainty weight.
+
+    The uncertainty weight scales the uncertainty loss in the prediction's update. A weight of zero
+    removes it, which leaves the reconstruction loss to calibrate the predicted variance. See
+    `sip-td-uncertainty` in the thesis.
+    """
 
     discount: float = 1.0
+    uncertainty_weight: float = 1.0
+
+    def __post_init__(self) -> None:
+        super().__post_init__()
+        if not math.isfinite(self.uncertainty_weight) or self.uncertainty_weight < 0:
+            msg = "uncertainty_weight must be finite and nonnegative"
+            raise ValueError(msg)
 
 
 @dataclass(frozen=True, kw_only=True)
