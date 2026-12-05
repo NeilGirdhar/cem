@@ -21,6 +21,7 @@ from .scenarios import (
     InheritedCreditScenario,
     InstrumentChainSample,
     InstrumentChainScenario,
+    SharedParameterScenario,
 )
 
 _PARENT_INSTRUMENT_PRECISION = 1.0
@@ -307,4 +308,52 @@ class InheritedCreditProblem(Problem):
     @override
     def extract_observation(self, state: ProblemState) -> InheritedCreditState:
         assert isinstance(state, InheritedCreditState)
+        return state
+
+
+class SharedParameterState(ProblemState):
+    """Each step's observation content, predictor, and gain, with a leading step axis.
+
+    The content is a precise observation of the step's sign, and the gain a precise observation of
+    one. The predictor's observation is the content when the scenario puts the step in the
+    substrate, and absent otherwise. Its instrument is absent, so the substrate is its observation.
+    """
+
+    content: NormalNP  # (steps, 1)
+    predictor: InstrumentedMessage  # (steps, 1)
+    gain: NormalNP  # (steps, 1)
+
+
+class SharedParameterDataSource(DataSource):
+    """Present the same steps in every episode; the emitter's noise supplies the variation."""
+
+    scenario: SharedParameterScenario
+
+    @override
+    def initial_problem_state(self, example_key: KeyArray) -> SharedParameterState:
+        signs = jnp.asarray(self.scenario.step_signs)[:, jnp.newaxis]
+        content = _precise(signs)
+        absent = NormalNP(jnp.zeros_like(signs), jnp.zeros_like(signs))
+        return SharedParameterState(
+            content=content,
+            predictor=InstrumentedMessage(
+                observation=content if self.scenario.step_in_substrate else absent,
+                instrument=absent,
+            ),
+            gain=_precise(jnp.ones_like(signs)),
+        )
+
+
+class SharedParameterProblem(Problem):
+    """Credit a weight that several steps of one episode share with an oracle goal."""
+
+    scenario: SharedParameterScenario
+
+    @override
+    def create_data_source(self, *, inference: bool = False) -> SharedParameterDataSource:
+        return SharedParameterDataSource(self.scenario)
+
+    @override
+    def extract_observation(self, state: ProblemState) -> SharedParameterState:
+        assert isinstance(state, SharedParameterState)
         return state

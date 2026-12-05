@@ -1,6 +1,6 @@
 """Emitter and credit experiments: whether credit moves observations along their causal effects.
 
-See `sip.md`, tests 9–11. Test 10 has two commands, `sip-inherited-credit` and
+See `sip.md`, tests 9–12. Test 10 has two commands, `sip-inherited-credit` and
 `sip-inherited-credit-limits`.
 """
 
@@ -31,7 +31,13 @@ from cem.framework.solution import (
 )
 from cem.framework.solver import Solver, float_field, int_field
 from cem.npn.gaussian import GaussianNeuralProjection
-from cem.sip.credit import PRECISION_SHRINKAGE, PRIOR_PRECISION, Credit
+from cem.sip.credit import (
+    PRECISION_SHRINKAGE,
+    PRIOR_PRECISION,
+    Credit,
+    CreditEmission,
+    CreditOutputs,
+)
 from cem.sip.emitter import Emitter, ObservationCoordinates
 from cem.sip.messages import InstrumentedMessage
 
@@ -42,8 +48,10 @@ from .datasets import (
     DirectCreditState,
     InheritedCreditProblem,
     InheritedCreditState,
+    SharedParameterProblem,
+    SharedParameterState,
 )
-from .scenarios import DirectCreditScenario, InheritedCreditScenario
+from .scenarios import DirectCreditScenario, InheritedCreditScenario, SharedParameterScenario
 
 _FEATURE_NODE = "feature"
 
@@ -131,6 +139,18 @@ class _Measurement(eqx.Module):
     instrument_loss: JaxRealArray  # scalar
 
 
+def _credit_goal(credit: Credit, emission: CreditEmission, goal: JaxRealArray) -> CreditOutputs:
+    """Fit the credit maps to a goal that credits this emission.
+
+    Retain the emission in a fresh lag filter, then score the goal against it, as a sequential
+    emitter does when the goal arrives at the next step.
+    """
+    state = eqx.nn.State(credit)
+    state, _ = credit.credit(state, emission, jnp.zeros(()))
+    _, outputs = credit.credit(state, emission, goal)
+    return outputs
+
+
 def _measure_credit(
     emitter: Emitter,
     key: KeyArray,
@@ -145,7 +165,6 @@ def _measure_credit(
     Compute the cotangents from the emission and fit the goal-dependent losses against its
     oracle goal using the same retained record as a sequential emitter.
     """
-    credit_state = eqx.nn.State(emitter)
     emission = emitter.emit(
         key,
         observation_content=content,
@@ -155,8 +174,7 @@ def _measure_credit(
     value = emission.message.observation.mean()[0]
     goal = goal_of(value)
     gain = gain_observation.mean()[0]
-    credit_state, _ = emitter.credit.credit(credit_state, emission.credit_emission, jnp.zeros(()))
-    _, credit_outputs = emitter.credit.credit(credit_state, emission.credit_emission, goal)
+    credit_outputs = _credit_goal(emitter.credit, emission.credit_emission, goal)
     goal_residual = credit_outputs.baseline_goal_residual
     _, pullback = emitter.observation_projection.infer(content)
 
@@ -1263,3 +1281,372 @@ class PrecisionCreditExperiment(SeededExperiment):
 
 
 sip_precision_credit_experiment = PrecisionCreditExperiment()
+
+
+class SharedParameterConfiguration(NodeConfiguration):
+    """One episode's emissions and goal, and the observation map's mean Jacobian at each step.
+
+    Every field but the goal has a leading step axis. The goal residual is the goal less the goal
+    baseline fitted at that step's substrate. The linear experiment is the noised instrument's mean
+    times its precision, before gain. The moment contribution is moment credit's raw-mean
+    cotangent, the gain times the linear goal moment. The Jacobian is the derivative of the step's
+    raw mean with respect to the observation map's parameters, flattened in leaf order. A pullback
+    is linear in its cotangent, so a raw-mean cotangent pulls back to that cotangent times the
+    Jacobian.
+    """
+
+    gain: JaxRealArray  # (steps,)
+    value: JaxRealArray  # (steps,)
+    goal: JaxRealArray  # scalar
+    goal_residual: JaxRealArray  # (steps,)
+    linear_experiment: JaxRealArray  # (steps,)
+    moment_contribution: JaxRealArray  # (steps,)
+    mean_jacobian: JaxRealArray  # (steps, p)
+
+
+class SharedParameterModel(Model):
+    """A controllable emitter that emits at every step of an episode from one observation map.
+
+    The observation map is affine in the observation content, with zero weight and zero bias, so
+    every raw mean is zero and mean shrinkage vanishes. The instrument and desired variance maps
+    are those of `DirectCreditModel`, so each emission injects unit-variance noise with a centred,
+    unit-precision instrument. The goal arrives after the episode's last emission, and the model
+    credits it to each emission, as the lag filter would if the goal held until each emission's
+    next step. Its loss holds the observation and instrument maps fixed, so training fits only the
+    credit maps.
+    """
+
+    observation_map: GaussianNeuralProjection
+    instrument_map: GaussianNeuralProjection
+    desired_variance_map: GaussianNeuralProjection
+    goal_baseline_map: GaussianNeuralProjection
+    goal_moment_map: GaussianNeuralProjection
+    scenario: SharedParameterScenario = eqx.field(static=True)
+
+    @classmethod
+    def create(
+        cls, scenario: SharedParameterScenario, *, streams: Mapping[str, RngStream]
+    ) -> SharedParameterModel:
+        def projection(out_features: int = 1) -> GaussianNeuralProjection:
+            return GaussianNeuralProjection.create(
+                in_features=1, out_features=out_features, streams=streams
+            )
+
+        observation_map = _with_output_weight(projection(), 0.0)
+        observation_map = eqx.tree_at(
+            lambda p: p.layers[0].bias.value,
+            observation_map,
+            jnp.zeros_like(observation_map.layers[0].bias.value),
+        )
+        return SharedParameterModel(
+            observation_map=observation_map,
+            instrument_map=_with_output_weight(projection(), 0.0),
+            desired_variance_map=_with_output_weight(projection(), 0.0),
+            goal_baseline_map=projection(),
+            goal_moment_map=projection(out_features=3),
+            scenario=scenario,
+        )
+
+    def emitter(self) -> Emitter:
+        """Assemble a controllable emitter from the maps."""
+        credit = Credit.from_maps(self.goal_baseline_map, self.goal_moment_map)
+        return Emitter.from_maps(
+            observation_map=self.observation_map,
+            instrument_map=self.instrument_map,
+            desired_variance_map=self.desired_variance_map,
+            credit=credit,
+            controllable=True,
+        )
+
+    @override
+    def infer(
+        self,
+        observation: object,
+        state: object,
+        *,
+        streams: Mapping[str, RngStream],
+        inference: bool,
+    ) -> ModelResult:
+        """Emit at each step, credit the episode's goal to every emission, and fit the credit maps.
+
+        The loss sums each emission's credit map losses: the goal baseline and goal moment fits
+        and the total variance fit.
+        """
+        assert isinstance(observation, SharedParameterState)
+        emitter = self.emitter()
+        keys = jr.split(streams["inference"].key(), self.scenario.steps)
+        emissions = []
+        jacobians = []
+        for step, key in enumerate(keys):
+            content, predictor, gain = tree.map(
+                lambda leaf, step=step: leaf[step],
+                (observation.content, observation.predictor, observation.gain),
+            )
+            emissions.append(
+                emitter.emit(
+                    key, observation_content=content, predictor=predictor, gain_observation=gain
+                )
+            )
+            _, pullback = emitter.observation_projection.infer(content)
+            (parameters,) = pullback(
+                ObservationCoordinates(mean=jnp.ones(1), precision=jnp.zeros(1))
+            )
+            jacobians.append(_flatten(parameters))
+        values = jnp.stack([emission.message.observation.mean()[0] for emission in emissions])
+        goal = self.scenario.goal(values)
+        outputs = [
+            _credit_goal(emitter.credit, emission.credit_emission, goal) for emission in emissions
+        ]
+        retained = [emission.credit_emission.retained for emission in emissions]
+        configuration = SharedParameterConfiguration(
+            gain=jnp.stack([record.gain[0] for record in retained]),
+            value=values,
+            goal=goal,
+            goal_residual=jnp.stack([output.baseline_goal_residual for output in outputs]),
+            linear_experiment=jnp.stack([record.linear_experiment[0] for record in retained]),
+            moment_contribution=jnp.stack(
+                [emission.credit_emission.moment_contribution[0] for emission in emissions]
+            ),
+            mean_jacobian=jnp.stack(jacobians),
+        )
+        loss = sum(
+            (
+                output.loss + emission.credit_emission.total_variance_loss
+                for output, emission in zip(outputs, emissions, strict=True)
+            ),
+            start=jnp.zeros(()),
+        )
+        return ModelResult(
+            loss=loss,
+            configurations=frozendict({_FEATURE_NODE: configuration}),
+            state=state,
+        )
+
+    def parameter_names(self) -> list[str]:
+        """Return the observation map's trainable parameter names in flattened order."""
+        return _parameter_names(self.emitter())
+
+
+class SharedParameterTelemetry(Telemetry):
+    """Record every held-out episode's configuration."""
+
+    @override
+    def inference_snapshot(
+        self,
+        inference: Inference,
+        inference_result: InferenceResult,
+        snapshots: Mapping[Telemetry, Any],
+    ) -> SharedParameterConfiguration:
+        configuration = inference_result.model_configuration[_FEATURE_NODE]
+        assert isinstance(configuration, SharedParameterConfiguration)
+        return configuration
+
+
+@dataclass(frozen=True)
+class SharedParameterScores:
+    """One run's expected updates to the observation map's parameters, step by step.
+
+    Each expectation is a mean over the run's held-out episodes, and each vector lists the
+    observation map's parameters in leaf order. For step t, let J_t be the raw mean's Jacobian, γ_t
+    the gain, e_t the linear experiment, and r_t the goal residual. Then:
+    - the causal gradient is the derivative of the expected goal, Σ_t w_t E[J_t] for the goal's
+      weight w_t on step t's value;
+    - moment credit is E[m_t J_t] at each step, where m_t is moment credit's raw-mean cotangent,
+      which the emitter pulls back through that step's map;
+    - retained credit is E[r_t γ_t e_t J_t] at each step, the per-emission rule with each step's
+      own pullback retained until the goal arrives;
+    - final-pullback credit is E[(Σ_t r_t γ_t e_t) J_T], the rule that sums the steps' raw-mean
+      cotangents and pulls the sum back through the last step's map only.
+
+    The goal moments are the mean of m_t / γ_t at each step.
+    """
+
+    goal_moments: list[float]
+    causal_gradient: list[float]
+    moment_credit: list[list[float]]
+    retained_credit: list[list[float]]
+    final_pullback_credit: list[float]
+
+    @property
+    def moment_credit_sum(self) -> list[float]:
+        return np.sum(self.moment_credit, axis=0).tolist()
+
+    @property
+    def retained_credit_sum(self) -> list[float]:
+        return np.sum(self.retained_credit, axis=0).tolist()
+
+
+def score_shared_parameter_run(
+    run: Run, scenario: SharedParameterScenario
+) -> SharedParameterScores:
+    samples = run.inference_results.telemetries[SharedParameterTelemetry()]
+    assert isinstance(samples, SharedParameterConfiguration)
+
+    def per_step(values: JaxRealArray) -> np.ndarray:
+        """Return the values with one row per episode and one column per step."""
+        return np.asarray(values).reshape(-1, scenario.steps)
+
+    gain = per_step(samples.gain)
+    jacobian = np.asarray(samples.mean_jacobian)
+    jacobian = jacobian.reshape(-1, scenario.steps, jacobian.shape[-1])
+    moment = per_step(samples.moment_contribution)
+    retained = per_step(samples.goal_residual) * gain * per_step(samples.linear_experiment)
+    weights = np.asarray(scenario.goal_weights)
+    return SharedParameterScores(
+        goal_moments=(moment / gain).mean(axis=0).tolist(),
+        causal_gradient=(weights @ jacobian.mean(axis=0)).tolist(),
+        moment_credit=(moment[..., np.newaxis] * jacobian).mean(axis=0).tolist(),
+        retained_credit=(retained[..., np.newaxis] * jacobian).mean(axis=0).tolist(),
+        final_pullback_credit=(retained.sum(axis=1)[:, np.newaxis] * jacobian[:, -1])
+        .mean(axis=0)
+        .tolist(),
+    )
+
+
+class SharedParameterSolver(Solver[SharedParameterProblem]):
+    """Fit an emitter's credit maps, then measure its credit on held-out episodes.
+
+    Training batches fit only the credit maps, at the fixed operating point. Measurement then holds
+    them fixed.
+    """
+
+    _: KW_ONLY
+    scenario: SharedParameterScenario = eqx.field(default_factory=SharedParameterScenario)
+    training_examples: int = int_field(default=512, domain=IntDistribution(1, 1 << 12, log=True))
+    learning_rate: float = float_field(
+        default=0.01, domain=FloatDistribution(1e-4, 1.0, log=True), optimize=True
+    )
+    inference_examples: int = int_field(default=1024, domain=IntDistribution(1, 1 << 14, log=True))
+    inference_batch_size: int = int_field(default=256, domain=IntDistribution(1, 1 << 12, log=True))
+
+    @override
+    def problem(self) -> SharedParameterProblem:
+        return SharedParameterProblem(self.scenario)
+
+    @override
+    def create_model(
+        self,
+        data_source: DataSource,
+        problem: Problem,
+        *,
+        streams: Mapping[str, RngStream],
+    ) -> Model:
+        return SharedParameterModel.create(self.scenario, streams=streams)
+
+
+SHARED_WEIGHT = "layers[0].weight"
+
+
+class SharedParameterPlotter(Plotter):
+    """Compare each rule's expected update to the shared weight with the causal gradient.
+
+    The bars show the shared weight's component of each update. The seed scores record every
+    parameter's component, labelled by the parameter names.
+    """
+
+    _: KW_ONLY
+    conditions: Mapping[str, SharedParameterScenario] = field(static=True)
+
+    @override
+    def telemetries(self) -> Telemetries:
+        return Telemetries((SharedParameterTelemetry(),))
+
+    @override
+    def plotted_series(self, runs: Sequence[Run]) -> PlottedSeries:
+        scores = {
+            condition: [
+                score_shared_parameter_run(run, scenario) for run in seed_runs(runs, condition)
+            ]
+            for condition, scenario in self.conditions.items()
+        }
+        names = SharedParameterModel.create(
+            next(iter(self.conditions.values())),
+            streams=create_streams({"parameters": jr.key(0)}),
+        ).parameter_names()
+        index = names.index(SHARED_WEIGHT)
+
+        def weights(update: Callable[[SharedParameterScores], list[float]]) -> list[list[float]]:
+            return [
+                [update(score)[index] for score in seed_scores] for seed_scores in scores.values()
+            ]
+
+        steps = next(iter(self.conditions.values())).steps
+        return bar_chart(
+            list(self.conditions),
+            {
+                "causal": ("Causal gradient", weights(lambda s: s.causal_gradient)),
+                **{
+                    f"moment step {step}": (
+                        f"Moment credit at step {step}",
+                        weights(lambda s, step=step: s.moment_credit[step]),
+                    )
+                    for step in range(steps)
+                },
+                "moment": ("Moment credit", weights(lambda s: s.moment_credit_sum)),
+                "retained": (
+                    "Per-emission credit with each step's pullback",
+                    weights(lambda s: s.retained_credit_sum),
+                ),
+                "final pullback": (
+                    "Summed credit with the final pullback",
+                    weights(lambda s: s.final_pullback_credit),
+                ),
+            },
+        ) | {
+            "parameters": names,
+            "seed scores": {
+                condition: [
+                    asdict(score)
+                    | {
+                        "moment_credit_sum": score.moment_credit_sum,
+                        "retained_credit_sum": score.retained_credit_sum,
+                    }
+                    for score in seed_scores
+                ]
+                for condition, seed_scores in scores.items()
+            },
+        }
+
+
+STEP_IN_SUBSTRATE = "Step in substrate"
+STEP_HIDDEN = "Step hidden from substrate"
+SHARED_PARAMETER_SCENARIOS = {
+    STEP_IN_SUBSTRATE: SharedParameterScenario(),
+    STEP_HIDDEN: SharedParameterScenario(step_in_substrate=False),
+}
+
+
+class SharedParameterExperiment(SeededExperiment):
+    """Test 12: whether credit recovers the full effect of a weight that two steps share.
+
+    The episode emits x₀ = θ + x̃₀ and then x₁ = -θ + x̃₁ from one observation map, and the goal
+    2 x₀ + x₁ credits both emissions, so the causal gradient on θ is 2 - 1 = 1. Each condition
+    reports the update from each step and their sum, under moment credit, which the emitter
+    applies at emission, and under two per-emission rules: one that retains each step's pullback,
+    and the older one that sums the steps' contributions and pulls them back through the final
+    step's map. When the substrate reveals the step, the goal moment map can fit each step's
+    moment. When it does not, the map can fit only their average.
+    """
+
+    def __init__(
+        self, solver: SharedParameterSolver | None = None, *, seeds: int = SEED_COUNT
+    ) -> None:
+        solver = SharedParameterSolver() if solver is None else solver
+        super().__init__(
+            name="sip-shared-parameter-credit",
+            variants=[
+                Variant(label=condition, solver=replace(solver, scenario=scenario))
+                for condition, scenario in SHARED_PARAMETER_SCENARIOS.items()
+            ],
+            plotters=[
+                SharedParameterPlotter(
+                    name="shared-parameter-credit",
+                    title="Expected updates to a weight that two steps share",
+                    conditions=SHARED_PARAMETER_SCENARIOS,
+                )
+            ],
+            sweep=[{"seed": seed} for seed in range(seeds)],
+        )
+
+
+sip_shared_parameter_credit_experiment = SharedParameterExperiment()

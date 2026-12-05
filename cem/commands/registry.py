@@ -8,6 +8,7 @@ from cem.sip.experiments.emitter_credit import (
     sip_inherited_credit_experiment,
     sip_inherited_credit_limits_experiment,
     sip_precision_credit_experiment,
+    sip_shared_parameter_credit_experiment,
 )
 from cem.sip.experiments.instruments import (
     sip_exclusion_repair_experiment,
@@ -39,5 +40,6 @@ experiments: dict[str, Experiment] = {
         sip_inherited_credit_experiment,
         sip_inherited_credit_limits_experiment,
         sip_precision_credit_experiment,
+        sip_shared_parameter_credit_experiment,
     ]
 }

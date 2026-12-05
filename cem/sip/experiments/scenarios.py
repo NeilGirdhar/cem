@@ -506,3 +506,39 @@ class InheritedCreditScenario(eqx.Module):
         nodes, weights = np.polynomial.hermite_e.hermegauss(64)
         weights /= weights.sum()
         return float(self.gain_confounding * (weights @ (nodes * np.tanh(nodes))) / self.base_gain)
+
+
+class SharedParameterScenario(eqx.Module):
+    """Emissions whose raw means reuse one weight with opposite signs, and a goal that sums them.
+
+    Each episode emits once per step from one observation map. The observation content reveals the
+    step's sign s_t, so an affine map with weight θ and zero bias emits x_t = θ s_t + x̃_t, where
+    x̃_t is the step's injected noise. The goal G = Σ_t w_t x_t arrives after every emission and
+    credits each of them. Its derivative with respect to θ is Σ_t w_t s_t. With the default signs
+    1 and -1 and goal weights 2 and 1, that is 1, while a bias that every step shares has
+    derivative 3.
+
+    When `step_in_substrate`, the predictor's observation reveals the step's sign too, so the goal
+    moment map can tell the steps apart. Otherwise the predictor is absent.
+    """
+
+    step_signs: tuple[float, ...] = eqx.field(static=True, default=(1.0, -1.0))
+    goal_weights: tuple[float, ...] = eqx.field(static=True, default=(2.0, 1.0))
+    step_in_substrate: bool = eqx.field(static=True, default=True)
+
+    def __check_init__(self) -> None:  # ruff:ignore[bad-dunder-method-name]
+        if len(self.goal_weights) != len(self.step_signs):
+            msg = "The goal needs one weight per step"
+            raise ValueError(msg)
+
+    @property
+    def steps(self) -> int:
+        return len(self.step_signs)
+
+    def goal(self, values: JaxRealArray) -> JaxRealArray:
+        """Return the goal for the values emitted at each step, given along the last axis."""
+        return jnp.vecdot(jnp.asarray(self.goal_weights), values)
+
+    def causal_effect(self) -> float:
+        """Return the goal's derivative with respect to the shared weight."""
+        return float(np.vecdot(np.asarray(self.goal_weights), np.asarray(self.step_signs)))
