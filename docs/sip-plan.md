@@ -73,6 +73,54 @@ The claim, its arms, and the expected outcomes are in [`sip.md`](sip.md#tested-c
     - Variance curves: both runs, with the flat 4.26 reference and the observational curve dashed.
     - Quote the late-training and grid metrics in the text from the JSON.
 
+## Loss weighting
+
+SIP has three meta-parameters, and each is a fixed weight on one loss term:
+
+| Weight | Symbol | Term it scales | Value | Moves the fixed point? |
+| --- | --- | --- | --- | --- |
+| Precision shrinkage | ρ | Precision shrinkage loss | 0.025 | Yes, it pulls precision toward one. |
+| Uncertainty weight | none in the thesis, implicitly 1 | Uncertainty loss | 1 | Yes, it pulls the variance down. |
+| Damping weight | `k_prop` | Proportional witness objective | 1 | No, it only shapes how purification gets there. |
+
+Each weight is relative to the reconstruction loss, whose weight is 1, and to the integral
+objective, whose scale the witness norm bound fixes. Experiments 11 and 14–16 show what the two
+regularizers cost:
+
+- Precision shrinkage biases precision credit's fixed point toward the prior by about 5%.
+- The uncertainty loss frees a broad, wrong prediction (experiment 16). But it holds the variance
+  at about 0.3 times the return variance (experiment 14) and stalls TD purification (experiment
+  15).
+
+A weight that is large while the main loss has no signal and falls to zero once it does would keep
+each regularizer's protection without its bias.
+
+The machinery for adaptive loss balancing already exists in git history. It was added in
+`6af882f`, `4929af2`, `946c5de`, `b99e4b8`, and `0a5b26f`, and removed in `0e01346` and
+`75a3683`. It consisted of:
+
+- named loss gradients routed per parameter group in the shared trainer;
+- MTAdam over the mismatch prediction maps' reconstruction and confounding losses;
+- MTAdam over the TD prediction map's reconstruction, confounding, and uncertainty losses.
+
+One step replaces all three weights:
+
+- [ ] Replace the three fixed weights with adaptive balancing.
+    - Restore the balancing machinery.
+    - Split the proportional objective out of the confounding objective so that it can be balanced
+      on its own.
+    - Balance the curvature and shrinkage cotangents. These are credit cotangents, not trainer
+      losses, so check whether the restored routing reaches them or they need their own balancer.
+    - Rerun experiments 6, 11, and 14–16 against the current fixed weights. Check four things:
+        - Precision stays calibrated where experiments identify curvature and stays bounded where
+          they do not.
+        - Experiment 16's prediction still escapes the variance trap.
+        - Experiment 14's variance approaches the return variance.
+        - Experiment 15's purification reaches the causal slope.
+    - Then test the change while the observation map learns.
+    - If balancing wins, update the thesis. It currently has the prediction maps descend the
+      unweighted sum of their losses.
+
 ## Tests
 
 - [ ] Smoke-test `SIPAgent.step` with `eqx.filter_jit` and with `vmap` over a batch of agents.
@@ -94,7 +142,3 @@ Not blockers; record so they are not lost:
   reaches the causal value slope of 1.5 without the uncertainty loss but stalls near 0.96 with it,
   while the confounding objective stays positive. Check whether the variance residual, which the
   loss's downward variance bias keeps positive, consumes the integral witness's norm budget.
-- [ ] Test whether adaptive balancing of the curvature and shrinkage cotangents can replace the
-  fixed precision shrinkage coefficient. Compare it with the current rule in experiment 11.
-  Check that precision stays calibrated where experiments identify curvature and stays bounded
-  where they do not, then test the change while the observation map learns.
