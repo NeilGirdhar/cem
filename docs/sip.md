@@ -331,16 +331,34 @@ full configuration and writes chart JSON.
     Report, per run, `κ*` overall and on each side of the context, the fitted quadratic moment
     against `−k Var(c) / 2`, and the first-stage slope.
 
-12. **Temporal credit through shared parameters.** One parameter is reused across time steps; the
-    credit must sum its contributions correctly. Include the shared-parameter counterexample from
-    the thesis todo as a condition the test must either pass or reveal.
+12. **Temporal credit through shared parameters.** Reuse one parameter across two steps and check
+    whether credit recovers the parameter's full effect on the goal.
 
-13. **Noise generation (emitter test).** The rule is instantaneous:
-    `V_local = max(0, σ̃²_inh − μ̃²_inh)`. Check (i) the conditional local variance against this
-    rule, (ii) that the same perturbation enters observation and instrument, and (iii) the squared
-    instrument displacement before gain: `E[μ̃²_ins | inherited message] = max(σ̃²_inh, μ̃²_inh)`.
-    This is an instantaneous top-up, not a guarantee that total experimental variance equals
-    `1/κ`.
+    Set `x₀ = θ + x̃₀`, `x₁ = −θ + x̃₁`, and `G = 2x₀ + x₁`. Use independent centred instruments
+    of unit variance, with unit gain and presence. The true expected gradient is `2 − 1 = 1`.
+    At `θ = 0`, mean shrinkage vanishes. The old rule that sums the two mean contributions and
+    uses only the final step's pullback gives `(2 + 1)(−1) = −3`.
+
+    Report the update from each step and their sum. If credit misses a contribution, check whether
+    it is recovered by retaining that step's pullback. The old rule fails even when the trace
+    retains both contributions.
+
+13. **Noise generation (emitter test).** At a controllable feature, the emitter sets
+    `V_local = max(0, V_desired − μ̃²_inh)`. Hold the predictor instruments fixed and resample the
+    local draw. Check that its variance matches the rule, that the same perturbation shifts the
+    observation and instrument means, and that the expected square of the noised instrument mean
+    before gain is `max(V_desired, μ̃²_inh)`.
+
+    Test contexts on both sides of the top-up threshold. In the overshoot case
+    (`μ̃²_inh > V_desired`), verify that both the local variance and the sampled displacement are
+    zero. Before gain, the noised observation and instrument should equal the raw observation and
+    inherited instrument, respectively.
+
+    As a follow-up to Experiment 11, test precision calibration in a controllable feature whose
+    experimental variation is entirely inherited. At a fixed predictor substrate, choose inherited
+    draws whose squared displacements differ and all exceed the desired variance. Compare the
+    precision fixed point with the known goal curvature, accounting for instrument scale and
+    shrinkage as in Experiment 11.
 
 ### TD-error circuit
 
@@ -352,9 +370,18 @@ full configuration and writes chart JSON.
 
 ### Whole system
 
-17. **Joint learning.** In a multi-layer graph, emitters, instruments and predictions all learn at
-    once. For learned observations, measure recovery through intervention responses, or align the
-    learned coordinates with the generative ones before comparing coefficients.
+17. **Joint learning.** Start with the inherited setup of Experiment 10 and train the observation
+    map alongside the instrument and credit maps. Check whether the raw observation mean converges
+    to the optimum for the causal goal with mean shrinkage.
+
+    Then train emitters, instruments, and predictions jointly in a multi-layer graph. Measure
+    recovery through intervention responses, or align the learned coordinates with the generative
+    ones before comparing coefficients.
+
+    Include a region with no experimental variation, as in Experiment 11. Track whether precision
+    stays bounded there while the observation map learns. If drift persists, test whether weighting
+    the quadratic moment by the expected total variance reduces it.
+
 18. **Causal control.** In an environment whose confounded correlation has the wrong sign, the
     agent learns intentions that increase reward.
 
