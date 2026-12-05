@@ -11,26 +11,23 @@ import equinox as eqx
 import jax
 import jax.numpy as jnp
 import numpy as np
-from jax import tree
 from optuna.distributions import FloatDistribution, IntDistribution
 from tjax import JaxRealArray, RngStream
 from tjax.dataclasses import field
 
-from cem.framework.graph import FixedParameter, Model, ModelResult, NodeConfiguration
+from cem.framework.graph import Model, ModelResult, NodeConfiguration
 from cem.framework.plotter import Run, Variant
 from cem.framework.plotter.plotter import PlottedSeries, Plotter
 from cem.framework.problem import DataSource, Problem
 from cem.framework.solution import Inference, InferenceResult, Telemetries, Telemetry
 from cem.framework.solver import Solver, float_field, int_field
-from cem.npn.gaussian import GaussianNeuralProjection
-from cem.sip.messages import InstrumentedMessage
 from cem.sip.settings import TDSettings
 from cem.sip.td_error import TDError
-from cem.sip.witness import Witnesses
 
 from .common import SEED_COUNT, SeededExperiment, bar_chart, seed_runs
 from .datasets import ReturnMomentsProblem, ReturnMomentsState, state_predictor
 from .scenarios import MarkovRewardScenario
+from .td_trajectories import TDTrajectoryModel
 
 _REWARD_NODE = "reward"
 
@@ -50,18 +47,12 @@ class ReturnMomentsConfiguration(NodeConfiguration):
     confounding_objective: JaxRealArray  # scalar
 
 
-class ReturnMomentsModel(Model):
+class ReturnMomentsModel(TDTrajectoryModel):
     """A reward feature's TD-error circuit, reading the chain's state from a one-hot predictor.
 
-    The model stores the circuit's maps and fixed settings and assembles the circuit for each
-    example, which is one trajectory that the circuit steps through from a fresh feature state.
     The loss averages the circuit's loss over the trajectory's steps after the first.
     """
 
-    prediction_map: GaussianNeuralProjection
-    witnesses: Witnesses
-    discount: FixedParameter[JaxRealArray]
-    uncertainty_weight: FixedParameter[JaxRealArray]
     scenario: MarkovRewardScenario = eqx.field(static=True)
 
     @classmethod
@@ -86,18 +77,6 @@ class ReturnMomentsModel(Model):
             scenario=scenario,
         )
 
-    def td_error(self) -> TDError:
-        """Assemble the TD-error circuit, starting from the initial feature state."""
-        return TDError(
-            prediction_map=self.prediction_map,
-            witnesses=self.witnesses,
-            discount=self.discount,
-            uncertainty_weight=self.uncertainty_weight,
-            last_predictor_index=eqx.nn.StateIndex(
-                InstrumentedMessage.initial(self.scenario.states)
-            ),
-        )
-
     @override
     def infer(
         self,
@@ -109,28 +88,13 @@ class ReturnMomentsModel(Model):
     ) -> ModelResult:
         """Step the TD-error circuit through the trajectory and predict the return at each state."""
         assert isinstance(observation, ReturnMomentsState)
-        td_error = self.td_error()
-        td_state = eqx.nn.State(td_error)
-        losses = []
-        reconstruction_losses = []
-        uncertainty_losses = []
-        confounding_objectives = []
-        for step in range(self.scenario.steps + 1):
-            predictor, reward = tree.map(
-                lambda leaf, step=step: leaf[step], (observation.predictor, observation.reward)
-            )
-            td_state, outputs = td_error.step(
-                td_state,
-                reward_observation=reward,
-                predictor=predictor,
-                streams=streams,
-                inference=inference,
-            )
-            if step > 0:
-                losses.append(outputs.loss)
-                reconstruction_losses.append(outputs.reconstruction_loss)
-                uncertainty_losses.append(outputs.uncertainty_loss)
-                confounding_objectives.append(outputs.confounding_objective)
+        outputs = self.step_through(
+            observation.predictor, observation.reward, streams=streams, inference=inference
+        )
+
+        def mean(values: list[JaxRealArray]) -> JaxRealArray:
+            return jnp.mean(jnp.stack(values))
+
         probes = state_predictor(jnp.arange(self.scenario.states), self.scenario.states)
         prediction = jax.vmap(self.prediction_map.infer)(
             probes.observation
@@ -138,12 +102,12 @@ class ReturnMomentsModel(Model):
         configuration = ReturnMomentsConfiguration(
             predicted_means=prediction.mean[:, 0],
             predicted_variances=prediction.variance[:, 0],
-            reconstruction_loss=jnp.mean(jnp.stack(reconstruction_losses)),
-            uncertainty_loss=jnp.mean(jnp.stack(uncertainty_losses)),
-            confounding_objective=jnp.mean(jnp.stack(confounding_objectives)),
+            reconstruction_loss=mean([output.reconstruction_loss for output in outputs]),
+            uncertainty_loss=mean([output.uncertainty_loss for output in outputs]),
+            confounding_objective=mean([output.confounding_objective for output in outputs]),
         )
         return ModelResult(
-            loss=jnp.mean(jnp.stack(losses)),
+            loss=mean([output.loss for output in outputs]),
             configurations=frozendict({_REWARD_NODE: configuration}),
             state=state,
         )

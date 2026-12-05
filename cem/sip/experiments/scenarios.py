@@ -1,5 +1,8 @@
 """Structural causal models that generate data for the SIP identification experiments."""
 
+import math
+from typing import Any
+
 import equinox as eqx
 import jax
 import jax.numpy as jnp
@@ -684,5 +687,92 @@ class MarkovRewardScenario(eqx.Module):
         return MarkovRewardSample(states=states, rewards=rewards)
 
     def samples(self, key: KeyArray, examples: int) -> MarkovRewardSample:
+        """Return independent trajectories, each field with a leading axis of length `examples`."""
+        return jax.vmap(self.sample)(jr.split(key, examples))
+
+
+class ConfoundedRewardSample(eqx.Module):
+    """One trajectory of a prospect, its injected noise, the hidden confounder, and the reward.
+
+    Each reward arrives one step after the prospect it pays for, so the first reward pays for a
+    prospect emitted before the trajectory starts.
+    """
+
+    injected_noise: JaxRealArray  # (steps + 1,)
+    confounder: JaxRealArray  # (steps + 1,)
+    prospects: JaxRealArray  # (steps + 1,)
+    rewards: JaxRealArray  # (steps + 1,)
+
+
+class ConfoundedRewardScenario(eqx.Module):
+    """A prospect whose correlation with reward a persistent hidden variable confounds.
+
+    At each step, the prospect is P_t = ε_t + U_t + σ η_t, where ε_t is its standard normal
+    injected noise and the hidden U_t is a stationary AR(1) process with unit variance and
+    autocorrelation ρ. The reward that arrives on the next step is r_{t+1} = β P_t + λ U_t + σ ζ_t.
+    Setting P_t by intervention changes only r_{t+1}, so the causal value of a prospect p is β p,
+    up to a constant. The confounder enters the prospect and the reward, and through its
+    persistence also later prospects and rewards. The defaults reuse the effect, confounding, and
+    noise of the causal-mean test.
+    """
+
+    effect: float = eqx.field(static=True, default=1.5)  # β
+    confounding: float = eqx.field(static=True, default=-2.0)  # λ
+    persistence: float = eqx.field(static=True, default=0.5)  # ρ
+    noise: float = eqx.field(static=True, default=0.5)  # σ
+    discount: float = eqx.field(static=True, default=0.5)  # γ
+    steps: int = eqx.field(static=True, default=16)
+
+    def __check_init__(self) -> None:  # ruff:ignore[bad-dunder-method-name]
+        if not -1.0 < self.persistence < 1.0:
+            msg = "The confounder's persistence must lie in (-1, 1)"
+            raise ValueError(msg)
+        if not 0.0 <= self.discount < 1.0:
+            msg = "The discount must lie in [0, 1)"
+            raise ValueError(msg)
+
+    def prospect_variance(self) -> float:
+        return 2.0 + self.noise**2
+
+    def td_fixed_point_slope(self) -> float:
+        """Return the slope at which linear TD settles without purification.
+
+        Every variable has mean zero, so the intercept settles at zero. The slope b solves
+        E[P_t (r_{t+1} + γ b P_{t+1} - b P_t)] = 0, where E[P_t r_{t+1}] = β Var(P) + λ and the
+        prospects' autocovariance is ρ, through the confounder. With γ = 0, this is the slope of
+        ordinary least squares.
+        """
+        variance = self.prospect_variance()
+        return (self.effect * variance + self.confounding) / (
+            variance - self.discount * self.persistence
+        )
+
+    def sample(self, key: KeyArray) -> ConfoundedRewardSample:
+        noise_key, start_key, innovation_key, prospect_key, reward_key = jr.split(key, 5)
+        length = self.steps + 2
+        innovation_scale = math.sqrt(1.0 - self.persistence**2)
+
+        def advance(confounder: JaxRealArray, innovation: JaxRealArray) -> tuple[Any, Any]:
+            following = self.persistence * confounder + innovation_scale * innovation
+            return following, following
+
+        start = jr.normal(start_key, ())
+        _, following = jax.lax.scan(advance, start, jr.normal(innovation_key, (length - 1,)))
+        confounder = jnp.concatenate([start[jnp.newaxis], following])
+        injected_noise = jr.normal(noise_key, (length,))
+        prospects = injected_noise + confounder + self.noise * jr.normal(prospect_key, (length,))
+        rewards = (
+            self.effect * prospects[:-1]
+            + self.confounding * confounder[:-1]
+            + self.noise * jr.normal(reward_key, (length - 1,))
+        )
+        return ConfoundedRewardSample(
+            injected_noise=injected_noise[1:],
+            confounder=confounder[1:],
+            prospects=prospects[1:],
+            rewards=rewards,
+        )
+
+    def samples(self, key: KeyArray, examples: int) -> ConfoundedRewardSample:
         """Return independent trajectories, each field with a leading axis of length `examples`."""
         return jax.vmap(self.sample)(jr.split(key, examples))

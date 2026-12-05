@@ -38,7 +38,7 @@ and 17–18 need the full `SIPAgent`.
 - [x] Experiment 12
 - [x] Experiment 13
 - [x] Experiment 14
-- [ ] Experiment 15
+- [x] Experiment 15
 - [ ] Experiment 16
 - [ ] Experiment 17
 - [ ] Experiment 18
@@ -90,6 +90,10 @@ Not blockers; record so they are not lost:
 - [ ] Design a DAG for sensations and intentions with per-feature TD advantage routing.
 - [ ] Learn pseudo-rewards maximally controllable by specific intentions from environment reward,
   curiosity, and tracking. See “Controllable pseudo-rewards” in the thesis TODO.
+- [ ] Find why the uncertainty loss stalls TD purification. In experiment 15, purification
+  reaches the causal value slope of 1.5 without the uncertainty loss but stalls near 0.96 with it,
+  while the confounding objective stays positive. Check whether the variance residual, which the
+  loss's downward variance bias keeps positive, consumes the integral witness's norm budget.
 - [ ] Test whether adaptive balancing of the curvature and shrinkage cotangents can replace the
   fixed precision shrinkage coefficient. Compare it with the current rule in experiment 11.
   Check that precision stays calibrated where experiments identify curvature and stays bounded

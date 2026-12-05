@@ -14,6 +14,8 @@ from cem.sip.messages import InstrumentedMessage
 from .scenarios import (
     ConfoundedPredictionSample,
     ConfoundedPredictionScenario,
+    ConfoundedRewardSample,
+    ConfoundedRewardScenario,
     DirectCreditSample,
     DirectCreditScenario,
     EndogenousGainSample,
@@ -474,4 +476,51 @@ class ReturnMomentsProblem(Problem):
     @override
     def extract_observation(self, state: ProblemState) -> ReturnMomentsState:
         assert isinstance(state, ReturnMomentsState)
+        return state
+
+
+class CausalValueState(ProblemState):
+    """A trajectory's reward feature inputs at each step, with a leading step axis.
+
+    The predictor is the prospect's message: its precise value and its injected noise with unit
+    precision, as a root controllable feature emits. The reward observation is practically certain.
+    """
+
+    predictor: InstrumentedMessage  # (steps + 1, 1)
+    reward: NormalNP  # (steps + 1, 1)
+    sample: ConfoundedRewardSample
+
+
+class CausalValueDataSource(DataSource):
+    """Draw fresh trajectories of the confounded prospect and its reward."""
+
+    scenario: ConfoundedRewardScenario
+
+    @override
+    def initial_problem_state(self, example_key: KeyArray) -> CausalValueState:
+        sample = self.scenario.sample(example_key)
+        return CausalValueState(
+            predictor=_root_message(
+                sample.prospects[:, jnp.newaxis], sample.injected_noise[:, jnp.newaxis]
+            ),
+            reward=_certain(sample.rewards[:, jnp.newaxis]),
+            sample=sample,
+        )
+
+
+class CausalValueProblem(Problem):
+    """Predict a confounded prospect's value from its message.
+
+    Training and inference draw from the same process, with independent trajectories.
+    """
+
+    scenario: ConfoundedRewardScenario
+
+    @override
+    def create_data_source(self, *, inference: bool = False) -> CausalValueDataSource:
+        return CausalValueDataSource(self.scenario)
+
+    @override
+    def extract_observation(self, state: ProblemState) -> CausalValueState:
+        assert isinstance(state, CausalValueState)
         return state

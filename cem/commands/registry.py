@@ -3,6 +3,7 @@
 from cem.framework.plotter import Experiment
 from cem.npn.experiments.supervised.calibration import supervised_calibration_experiment
 from cem.npn.experiments.supervised.missingness import supervised_missingness_experiment
+from cem.sip.experiments.causal_value import sip_causal_value_experiment
 from cem.sip.experiments.emitter_credit import (
     sip_direct_credit_experiment,
     sip_inherited_credit_experiment,
@@ -47,5 +48,6 @@ experiments: dict[str, Experiment] = {
         sip_noise_generation_experiment,
         sip_inherited_precision_experiment,
         sip_return_moments_experiment,
+        sip_causal_value_experiment,
     ]
 }
