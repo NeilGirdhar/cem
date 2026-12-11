@@ -27,6 +27,7 @@ class TDTrajectoryModel(Model):
     witnesses: Witnesses
     discount: FixedParameter[JaxRealArray]
     uncertainty_weight: MetaParameter
+    fixed_uncertainty_weight: bool = eqx.field(static=True)
 
     def td_error(self) -> TDError:
         """Assemble the TD-error circuit, starting from the initial feature state."""
@@ -38,6 +39,7 @@ class TDTrajectoryModel(Model):
             last_predictor_index=eqx.nn.StateIndex(
                 InstrumentedMessage.initial(self.prediction_map.in_features)
             ),
+            fixed_uncertainty_weight=self.fixed_uncertainty_weight,
         )
 
     def step_through(

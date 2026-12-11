@@ -90,9 +90,11 @@ widths in `EnvironmentFeatures` and circuit settings in `MismatchSettings` and `
 agent derives connection widths from the environment and feature widths.
 
 The credit circuits need no settings: each goal credits the emission one step before it. Mismatch
-and TD settings select the prediction, integral witness, and proportional
-witness hidden widths and the damping weight. The TD settings also supply the discount. By
-default, the maps have no hidden layers, and the damping weight and the discount are one.
+and TD settings select the prediction, integral witness, and proportional witness hidden widths,
+and the starting causal weight and damping balance. The TD settings also give the starting
+uncertainty weight and whether it adapts. The agent settings give the discount and the starting
+curiosity and tracking weights. By default, the maps have no hidden layers, the causal weight is
+two, the balance zero, and the discount and the other weights one.
 
 ## Target code layout
 

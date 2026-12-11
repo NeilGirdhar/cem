@@ -99,6 +99,7 @@ class SIPAgent(eqx.Module):
             # Match one instrument source to each prospect, with sensations before intentions.
             predictor_features=list(sensation_sizes) + list(intention_sizes),
             reward_features=reward_features,
+            discount=agent_settings.discount,
             td_settings=agent_settings.td_settings,
             streams=streams,
         )

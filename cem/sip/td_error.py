@@ -23,6 +23,7 @@ class TDErrorOutputs(SIPLossOutputs):
     advantage: JaxRealArray  # shape (n,); outgoing TD-error mean signal
     reconstruction_loss: JaxRealArray  # scalar
     uncertainty_loss: JaxRealArray  # scalar
+    calibration_excess: JaxRealArray  # scalar
     objectives: WitnessObjectives
 
     @property
@@ -41,7 +42,20 @@ class _Moments(eqx.Module):
 class TDError(eqx.Module):
     """Learn to predict return and assign credit through temporal-difference error.
 
-    See `sip-td-error-circuit` in the thesis.
+    The uncertainty loss frees a broad prediction from the variance trap, where reconstruction's
+    variance gradient vanishes, but it biases a calibrated prediction's variance down. Adapting the
+    uncertainty weight keeps the first without the second. Its signal is the calibration excess,
+    the bootstrap target's expected squared distance from the delayed prediction's mean over the
+    predicted variance, less one:
+
+        ((μ_boot - μ)² + σ²_boot) / σ² - 1.
+
+    Its conditional mean is zero where the variance is calibrated, negative where the prediction
+    is too broad, and positive where it is too narrow. The weight descends the meta-loss ω e for
+    weight ω and calibration excess e, held fixed, so it grows while the prediction is too broad
+    and falls while it is too narrow. Since any positive weight makes the variance too narrow, the
+    weight falls to zero once the prediction is calibrated. See `sip-td-error-circuit` in the
+    thesis.
     """
 
     prediction_map: GaussianNeuralProjection
@@ -49,6 +63,7 @@ class TDError(eqx.Module):
     discount: FixedParameter[JaxRealArray]  # scalar
     uncertainty_weight: MetaParameter  # scalar, nonnegative
     last_predictor_index: eqx.nn.StateIndex[InstrumentedMessage]
+    fixed_uncertainty_weight: bool = eqx.field(static=True, default=False)
 
     @classmethod
     def create(
@@ -56,6 +71,7 @@ class TDError(eqx.Module):
         n: int,
         *,
         predictor_features: int,
+        discount: float,
         td_settings: TDSettings,
         streams: Mapping[str, RngStream],
     ) -> TDError:
@@ -72,9 +88,10 @@ class TDError(eqx.Module):
                 settings=td_settings,
                 streams=streams,
             ),
-            discount=FixedParameter(jnp.asarray(td_settings.discount, dtype=jnp.float64)),
+            discount=FixedParameter(jnp.asarray(discount, dtype=jnp.float64)),
             uncertainty_weight=multiplier_parameter(td_settings.uncertainty_weight),
             last_predictor_index=eqx.nn.StateIndex(InstrumentedMessage.initial(predictor_features)),
+            fixed_uncertainty_weight=td_settings.fixed_uncertainty_weight,
         )
 
     def step(
@@ -92,7 +109,8 @@ class TDError(eqx.Module):
         the instruments associated with the prediction being scored. Return the difference between
         the target mean and the delayed prediction mean as advantage, and save the current
         predictor for the next step. Reward features have unit gain. The loss weights the
-        uncertainty loss by the uncertainty weight.
+        uncertainty loss by the uncertainty weight and, unless that weight is fixed, adds its
+        meta-loss.
         """
         delayed = state.get(self.last_predictor_index)
         delayed_prediction = self._predict(delayed.observation)
@@ -103,6 +121,19 @@ class TDError(eqx.Module):
 
         reconstruction_loss = jnp.sum(moments.bootstrap.cross_entropy(moments.delayed))
         uncertainty_loss = jnp.sum(moments.delayed.variance)
+        calibration_excess = jax.lax.stop_gradient(
+            jnp.mean(
+                (
+                    jnp.square(moments.bootstrap.mean - moments.delayed.mean)
+                    + moments.bootstrap.variance
+                )
+                / moments.delayed.variance
+                - 1.0
+            )
+        )
+        loss = reconstruction_loss + self.uncertainty_weight.setting * uncertainty_loss
+        if not self.fixed_uncertainty_weight:
+            loss += self.uncertainty_weight.value * calibration_excess
         objectives = self.witnesses.objectives(
             residuals, delayed.instrument, gain=None, streams=streams, inference=inference
         )
@@ -115,10 +146,9 @@ class TDError(eqx.Module):
             advantage=advantage,
             reconstruction_loss=reconstruction_loss,
             uncertainty_loss=uncertainty_loss,
+            calibration_excess=calibration_excess,
             objectives=objectives,
-            loss=reconstruction_loss
-            + self.uncertainty_weight.setting * uncertainty_loss
-            + objectives.loss,
+            loss=loss + objectives.loss,
         )
 
     def _predict(self, predictor_observations: NormalNP) -> NormalNP:

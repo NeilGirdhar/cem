@@ -18,9 +18,10 @@ from tjax.gradient import (
 
 from cem.framework.graph import LearnableParameter, Model, ParameterType, is_parameter
 
-# The default learning rate of metaparameters. It is slower than the circuits' own learning rates,
-# so each metaparameter adapts to the circuit's settled behaviour rather than to its transients.
-META_LEARNING_RATE = 1e-4
+# The default learning rate of metaparameters, whose meta-loss signals are of order one. At this
+# rate the uncertainty weight frees experiment 16's broad prediction and then decays to zero within
+# a few thousand updates.
+META_LEARNING_RATE = 1e-2
 # The bounds that keep a metaparameter whose meta-loss cannot reach its target from growing without
 # limit. A metaparameter that sits at a bound signals that its target is out of reach.
 MINIMUM_WEIGHT = 1e-3

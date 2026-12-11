@@ -42,15 +42,16 @@ class MismatchSettings(PurificationSettings):
 
 @dataclass(frozen=True, kw_only=True)
 class TDSettings(PurificationSettings):
-    """Purification settings for the TD-error circuit, its discount, and its uncertainty weight.
+    """Purification settings for the TD-error circuit, and its uncertainty weight.
 
     The uncertainty weight scales the uncertainty loss in the prediction's update. A weight of zero
-    removes it, which leaves the reconstruction loss to calibrate the predicted variance. See
-    `sip-td-uncertainty` in the thesis.
+    removes it, which leaves the reconstruction loss to calibrate the predicted variance. The weight
+    starts at this value and learns from the calibration of the predicted variance (see `TDError`),
+    unless it is fixed. See `sip-td-uncertainty` in the thesis.
     """
 
-    discount: float = 1.0
     uncertainty_weight: float = 1.0
+    fixed_uncertainty_weight: bool = False
 
     def __post_init__(self) -> None:
         super().__post_init__()
@@ -68,11 +69,13 @@ class EnvironmentFeatures:
 
 @dataclass(frozen=True, kw_only=True)
 class SIPAgentSettings:
-    """Environment and feature widths, circuit settings, and drive weights for a SIP agent.
+    """Environment and feature widths, circuit settings, discount, and drive weights for an agent.
 
-    The curiosity and tracking weights scale each sensation's curiosity and tracking values where
-    they enter the reward observation, relative to environment reward, whose weight is one. So each
-    weight scales its drive's share of both the critic's prediction and the intention goal.
+    The discount defines the return that the reward critic predicts, so it is fixed by the task
+    rather than learned. The curiosity and tracking weights scale each sensation's curiosity and
+    tracking values where they enter the reward observation, relative to environment reward, whose
+    weight is one. So each weight scales its drive's share of both the critic's prediction and the
+    intention goal.
     """
 
     environment: EnvironmentFeatures
@@ -80,9 +83,11 @@ class SIPAgentSettings:
     prospect_sizes: tuple[int, ...] | None = None
     mismatch_settings: MismatchSettings = field(default_factory=MismatchSettings)
     td_settings: TDSettings = field(default_factory=TDSettings)
+    discount: float = 1.0
     curiosity_weight: float = 1.0
     tracking_weight: float = 1.0
 
     def __post_init__(self) -> None:
+        _check_range("discount", self.discount, 0.0, 1.0)
         _check_range("curiosity_weight", self.curiosity_weight, MINIMUM_WEIGHT, MAXIMUM_WEIGHT)
         _check_range("tracking_weight", self.tracking_weight, MINIMUM_WEIGHT, MAXIMUM_WEIGHT)

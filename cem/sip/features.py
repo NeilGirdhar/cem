@@ -426,6 +426,7 @@ class TDFeature(eqx.Module):
         n: int,
         *,
         predictor_features: int,
+        discount: float,
         td_settings: TDSettings,
         streams: Mapping[str, RngStream],
     ) -> TDFeature:
@@ -433,6 +434,7 @@ class TDFeature(eqx.Module):
             td_error=TDError.create(
                 n,
                 predictor_features=predictor_features,
+                discount=discount,
                 td_settings=td_settings,
                 streams=streams,
             ),

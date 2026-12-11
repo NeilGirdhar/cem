@@ -5,7 +5,7 @@ See `sip.md`, test 16.
 
 import math
 from collections.abc import Mapping, Sequence
-from dataclasses import KW_ONLY, replace
+from dataclasses import KW_ONLY
 from typing import Any, override
 
 import equinox as eqx
@@ -16,7 +16,7 @@ from tjax import JaxRealArray, RngStream
 from tjax.dataclasses import field
 
 from cem.framework.graph import DisGradientTransformation, Model
-from cem.framework.plotter import Run, Variant
+from cem.framework.plotter import Run
 from cem.framework.plotter.plotter import PlottedSeries, Plotter
 from cem.framework.problem import DataSource, Problem
 from cem.framework.solution import Telemetries, Telemetry, TrainingResult, TrainingSolution
@@ -24,15 +24,22 @@ from cem.framework.solver import float_field
 
 from .common import SEED_COUNT, SeededExperiment, seed_runs
 from .prediction import sgd_gradient_transformations
-from .return_moments import ReturnMomentsModel, ReturnMomentsSolver
+from .return_moments import (
+    UNCERTAINTY_ARMS,
+    ReturnMomentsModel,
+    ReturnMomentsSolver,
+    UncertaintyArm,
+    uncertainty_variants,
+)
 from .scenarios import MarkovRewardScenario
 
 
 class StatePredictions(eqx.Module):
-    """The predicted return's mean and variance at each state."""
+    """The predicted return's mean and variance at each state, and the uncertainty weight."""
 
     means: JaxRealArray  # (states,)
     variances: JaxRealArray  # (states,)
+    uncertainty_weight: JaxRealArray  # scalar
 
 
 class StatePredictionsTelemetry(Telemetry):
@@ -54,7 +61,11 @@ class StatePredictionsTelemetry(Telemetry):
         if not isinstance(model, ReturnMomentsModel):
             return None
         prediction = model.state_predictions()
-        return StatePredictions(means=prediction.mean[:, 0], variances=prediction.variance[:, 0])
+        return StatePredictions(
+            means=prediction.mean[:, 0],
+            variances=prediction.variance[:, 0],
+            uncertainty_weight=model.uncertainty_weight.value,
+        )
 
 
 def _inverse_softplus(value: float) -> float:
@@ -108,7 +119,7 @@ class VarianceTrapSolver(ReturnMomentsSolver):
 
     @override
     def gradient_transformations(self) -> DisGradientTransformation:
-        return sgd_gradient_transformations(self.learning_rate)
+        return sgd_gradient_transformations(self.learning_rate, self.meta_learning_rate)
 
 
 def _late_window(trajectory: np.ndarray) -> np.ndarray:
@@ -125,12 +136,13 @@ class VarianceTrapPlotter(Plotter):
     mean error stays below the escape threshold, or none if it never does. Over the last quarter
     of training, the late bias is each state's mean predicted mean less its return mean, and the
     late variance ratios compare the mean predicted variance with the return variance and with the
-    fixed point that the arm's uncertainty weight predicts.
+    fixed point that the arm's settled uncertainty weight predicts. The uncertainty weight's
+    trajectory is plotted too, and its late mean is scored.
     """
 
     _: KW_ONLY
     scenario: MarkovRewardScenario = field(static=True)
-    uncertainty_weights: Mapping[str, float] = field(static=True)
+    arms: Mapping[str, UncertaintyArm] = field(static=True)
     escape_threshold: float = field(static=True, default=0.25)
     points: int = field(static=True, default=200)
 
@@ -143,27 +155,30 @@ class VarianceTrapPlotter(Plotter):
         means = self.scenario.return_means()
         variances = self.scenario.return_variances()
 
-        def trajectories(run: Run) -> tuple[np.ndarray, np.ndarray]:
+        def trajectories(run: Run) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
             predictions = run.training_results.telemetries[StatePredictionsTelemetry()]
             assert isinstance(predictions, StatePredictions)
             shape = (-1, self.scenario.states)
             return (
                 np.asarray(predictions.means).reshape(shape),
                 np.asarray(predictions.variances).reshape(shape),
+                np.asarray(predictions.uncertainty_weight).ravel(),
             )
 
-        runs_by_arm = {arm: seed_runs(runs, arm) for arm in self.uncertainty_weights}
+        runs_by_arm = {arm: seed_runs(runs, arm) for arm in self.arms}
         errors: dict[str, list[np.ndarray]] = {}
         ratios: dict[str, list[np.ndarray]] = {}
+        weights: dict[str, list[np.ndarray]] = {}
         scores: dict[str, list[dict[str, Any]]] = {}
-        for arm, weight in self.uncertainty_weights.items():
-            fixed_points = self.scenario.penalized_variances(weight)
-            errors[arm], ratios[arm], scores[arm] = [], [], []
+        for arm, uncertainty_arm in self.arms.items():
+            fixed_points = self.scenario.penalized_variances(uncertainty_arm.fixed_point_weight)
+            errors[arm], ratios[arm], weights[arm], scores[arm] = [], [], [], []
             for run in runs_by_arm[arm]:
-                predicted_means, predicted_variances = trajectories(run)
+                predicted_means, predicted_variances, weight = trajectories(run)
                 error = np.sqrt(np.mean(np.square(predicted_means - means), axis=1))
                 errors[arm].append(error)
                 ratios[arm].append(np.mean(predicted_variances / variances, axis=1))
+                weights[arm].append(weight)
                 late_means = _late_window(predicted_means).mean(axis=0)
                 late_variances = _late_window(predicted_variances).mean(axis=0)
                 scores[arm].append(
@@ -174,13 +189,18 @@ class VarianceTrapPlotter(Plotter):
                         "late_bias": (late_means - means).tolist(),
                         "late_variance_ratio": float(np.mean(late_variances / variances)),
                         "late_fixed_point_ratio": float(np.mean(late_variances / fixed_points)),
+                        "late_uncertainty_weight": float(np.mean(_late_window(weight))),
                     }
                 )
         updates = len(next(iter(errors.values()))[0])
         shown = np.unique(np.linspace(0, updates - 1, self.points).round().astype(int))
         lines = {
             f"{name} {arm} {seed}": [float(value) for value in trajectory[shown]]
-            for name, series in (("mean error", errors), ("variance ratio", ratios))
+            for name, series in (
+                ("mean error", errors),
+                ("variance ratio", ratios),
+                ("uncertainty weight", weights),
+            )
             for arm, arm_trajectories in series.items()
             for seed, trajectory in enumerate(arm_trajectories)
         }
@@ -204,11 +224,6 @@ def _escape_update(error: np.ndarray, threshold: float) -> int | None:
     return int(above[-1]) + 2
 
 
-WITHOUT_UNCERTAINTY_LOSS = "Without uncertainty loss"
-WITH_UNCERTAINTY_LOSS = "With uncertainty loss"
-VARIANCE_TRAP_UNCERTAINTY_WEIGHTS = {WITHOUT_UNCERTAINTY_LOSS: 0.0, WITH_UNCERTAINTY_LOSS: 1.0}
-
-
 class VarianceTrapExperiment(SeededExperiment):
     """Test 16: whether the uncertainty loss frees a broad, wrong value prediction.
 
@@ -216,7 +231,9 @@ class VarianceTrapExperiment(SeededExperiment):
     state, and learns by SGD. A broad prediction receives gradients scaled by the inverse of its
     variance, and the bootstrap target inherits that breadth, so without the uncertainty loss the
     prediction should stay broad and its mean move slowly. With it, the variance should fall
-    quickly and the mean follow. Over late training, both arms' means are checked for bias.
+    quickly and the mean follow. Over late training, both arms' means are checked for bias. With
+    an adaptive uncertainty weight, the weight should grow while the prediction is broad, free it,
+    and then fall to zero, leaving the variance calibrated.
     """
 
     def __init__(
@@ -225,16 +242,13 @@ class VarianceTrapExperiment(SeededExperiment):
         solver = VarianceTrapSolver() if solver is None else solver
         super().__init__(
             name="sip-variance-trap",
-            variants=[
-                Variant(label=arm, solver=replace(solver, uncertainty_weight=weight))
-                for arm, weight in VARIANCE_TRAP_UNCERTAINTY_WEIGHTS.items()
-            ],
+            variants=uncertainty_variants(solver),
             plotters=[
                 VarianceTrapPlotter(
                     name="variance-trap",
                     title="Mean error and variance ratio over training from a broad, wrong start",
                     scenario=solver.scenario,
-                    uncertainty_weights=VARIANCE_TRAP_UNCERTAINTY_WEIGHTS,
+                    arms=UNCERTAINTY_ARMS,
                 )
             ],
             sweep=[{"seed": seed} for seed in range(seeds)],

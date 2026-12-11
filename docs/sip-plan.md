@@ -86,10 +86,10 @@ SIP's metaparameters are the weights that no principle fixes. Each is a fixed se
 | Agent drives | Curiosity weight | `SIPAgentSettings.curiosity_weight` | 1 | Long-run environment reward |
 | Agent drives | Tracking weight | `SIPAgentSettings.tracking_weight` | 1 | Long-run environment reward |
 
-The discount γ stays fixed, since it defines the return. The prior precision is one, environment
-reward has weight one, and the witness norm bound is the mean gain; the causal weight absorbs the
-bound's scale. The two witness objectives get weights $k_c σ(-b)$ and $k_c σ(b)$ for causal weight
-$k_c$ and balance $b$, so the default gives each a weight of 1.
+The discount γ (`SIPAgentSettings.discount`) stays fixed, since it defines the return. The prior
+precision is one, environment reward has weight one, and the witness norm bound is the mean gain;
+the causal weight absorbs the bound's scale. The two witness objectives get weights $k_c σ(-b)$ and
+$k_c σ(b)$ for causal weight $k_c$ and balance $b$, so the default gives each a weight of 1.
 
 Each circuit metaparameter learns like the witness multiplier: a signal measured with gradients
 stopped drives it on a slower timescale than the circuit's own parameters, and it stops moving
@@ -106,10 +106,11 @@ where the signal is zero. Running averages are written $\bar{x}$ and the meta le
 - **Balance $b$.** Signal $c$, the cosine between the gain-weighted integral witness and the
   proportional witness. A negative cosine means overshoot. Update $b ← b - η(\bar{c} + ε_b)$,
   clipped to $[-4, 4]$; the small drift $ε_b$ favours the integral side when nothing oscillates.
-- **Uncertainty weight $ω ≥ 0$.** Calibration ratio
-  $r = \overline{(μ_\text{boot} - μ)^2 + σ^2_\text{boot}} / \overline{σ^2}$, about 1 when
-  calibrated and about $γ^2$ in the variance trap. Update $ω ← \max(0, ω - η(\log r + ε_ω))$, so
-  ω grows while the prediction is too broad and decays to zero once it is calibrated.
+- **Uncertainty weight $ω ≥ 0$.** Calibration excess
+  $e = ((μ_\text{boot} - μ)^2 + σ^2_\text{boot}) / σ^2 - 1$ for each step, whose conditional mean
+  is zero when calibrated and about $γ^2 - 1$ in the variance trap. Update $ω ← \max(0, ω - η e)$.
+  Any positive ω makes the variance too narrow, which makes $e$ positive, so ω needs no margin to
+  decay to zero.
 - **Curiosity and tracking weights, in log space.** Emitter credit on environment reward: perturb
   the log weight by $ε \sim \mathcal{N}(0, s^2)$ for a period and ascend
   $\overline{ε A_\text{env}} / s^2$, where $A_\text{env}$ is the environment-reward part of the
@@ -125,8 +126,20 @@ Steps:
   causal, curiosity, and tracking weights, and the balance in $[-4, 4]$. Route them to SGD at a meta
   learning rate. Experiments that keep the default `Solver` routing must add this entry before
   learning a metaparameter.
-- [ ] Learn the uncertainty weight; check experiments 14–16 (the variance reaches the return
-  variance, purification reaches the causal slope, and the prediction still escapes the trap).
+- [x] Learn the uncertainty weight (unless `TDSettings.fixed_uncertainty_weight`, meta learning rate
+  0.01), and add an adaptive arm, starting at 1, to experiments 14–16. Five seeds each:
+    - Experiment 16: the prediction escapes at updates 604–631, against 1067–1095 with the fixed
+      weight. The weight falls to 0.0008, every late bias is at most 0.016, and the variance ratio
+      is 1.000–1.004, against 0.30 with the fixed weight.
+    - Experiment 14: the weight falls to 0.0003–0.0027, and the variance error is 0.011–0.029, as
+      without the uncertainty loss (0.010–0.031).
+    - Experiment 15: the slope reaches 1.07–1.17, against 0.96–0.98 with the fixed weight and
+      1.44–1.68 without the loss, and the confounding objective stays at 0.20–0.36. The weight
+      settles at 0.3–0.9 rather than zero, a quadrupled budget leaves the slope at 1.12–1.25, and a
+      tenfold meta learning rate raises the weight.
+- [ ] Find why experiment 15's uncertainty weight settles above zero. A likely cause is that the
+  witnesses' variance residual holds the variance above reconstruction's calibration point, so the
+  calibration excess vanishes while the weight is positive.
 - [ ] Learn the causal weight; check experiment 15's stall.
 - [ ] Learn the balance; check experiment 6's damping arms.
 - [ ] Learn the shrinkage weights; check experiment 11.

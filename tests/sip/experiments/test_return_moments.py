@@ -6,6 +6,7 @@ import pytest
 
 from cem.commands.registry import experiments
 from cem.sip.experiments.return_moments import (
+    ADAPTIVE_UNCERTAINTY_WEIGHT,
     WITH_UNCERTAINTY_LOSS,
     WITHOUT_UNCERTAINTY_LOSS,
     ReturnMomentsExperiment,
@@ -23,6 +24,8 @@ _CALIBRATED = 0.05
 _FIXED_POINT = 0.1
 # The fixed point puts the variance at about 30% of the return variance.
 _SHRUNK = 0.4
+# The adaptive weight falls to between 0.0003 and 0.0027 in every seed of five.
+_VANISHED = 0.01
 # Certain-zero instruments keep both witnesses at zero.
 _INACTIVE = 1e-6
 
@@ -62,7 +65,8 @@ def test_uncertainty_loss_shrinks_calibrated_variance_to_its_fixed_point() -> No
 
     Without the uncertainty loss, the predicted mean and variance match the return's at every
     state. With it, the mean stays calibrated, and the variance settles at the fixed point that
-    the loss's downward pressure predicts, well below the return variance.
+    the loss's downward pressure predicts, well below the return variance. An adaptive weight
+    falls to zero, so the variance matches the return variance.
     """
     experiment = ReturnMomentsExperiment(seeds=_SEEDS)
     (plotter,) = experiment.plotters
@@ -77,3 +81,6 @@ def test_uncertainty_loss_shrinks_calibrated_variance_to_its_fixed_point() -> No
     for score in scores[WITH_UNCERTAINTY_LOSS]:
         assert score["fixed_point_error"] < _FIXED_POINT
         assert score["variance_ratio"] < _SHRUNK
+    for score in scores[ADAPTIVE_UNCERTAINTY_WEIGHT]:
+        assert score["variance_error"] < _CALIBRATED
+        assert score["final_uncertainty_weight"] < _VANISHED

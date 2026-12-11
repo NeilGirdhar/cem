@@ -7,6 +7,7 @@ import pytest
 from cem.commands.registry import experiments
 from cem.sip.experiments.causal_value import (
     PURIFICATION,
+    PURIFICATION_WITH_ADAPTIVE_UNCERTAINTY_WEIGHT,
     PURIFICATION_WITHOUT_UNCERTAINTY_LOSS,
     RECONSTRUCTION,
     CausalValueExperiment,
@@ -22,6 +23,9 @@ _TD_FIXED_POINT = 0.05
 _CAUSAL = 0.15
 # With it, the slope stalls between 0.95 and 0.98 in every seed of five.
 _STALLED = (0.85, 1.1)
+# With an adaptive weight, the slope reaches 1.07 to 1.17 in every seed of five, because the
+# weight settles between 0.3 and 0.9 rather than at zero.
+_PARTIAL = (1.0, 1.35)
 
 
 def test_causal_value_experiment_is_registered() -> None:
@@ -48,7 +52,8 @@ def test_purification_reaches_the_causal_value_only_without_the_uncertainty_loss
     """Reconstruction settles at the confounded TD fixed point; purification moves toward β.
 
     Without the uncertainty loss, purification reaches the prospect's causal effect. With it,
-    purification stalls about halfway, and the confounding objective stays positive.
+    purification stalls about halfway, and the confounding objective stays positive. An adaptive
+    weight gets past the stall but not to β.
     """
     experiment = CausalValueExperiment(seeds=_SEEDS)
     (plotter,) = experiment.plotters
@@ -60,4 +65,7 @@ def test_purification_reaches_the_causal_value_only_without_the_uncertainty_loss
         assert abs(score["learned_slope"] - score["causal_slope"]) < _CAUSAL
     low, high = _STALLED
     for score in scores[PURIFICATION]:
+        assert low < score["learned_slope"] < high
+    low, high = _PARTIAL
+    for score in scores[PURIFICATION_WITH_ADAPTIVE_UNCERTAINTY_WEIGHT]:
         assert low < score["learned_slope"] < high

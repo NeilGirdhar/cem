@@ -103,6 +103,7 @@ def _critic(streams: Mapping[str, RngStream]) -> RewardCritic:
         observation_content_features=[2, 2],
         predictor_features=[2, 2],
         reward_features=1,
+        discount=1.0,
         td_settings=TDSettings(),
         streams=streams,
     )

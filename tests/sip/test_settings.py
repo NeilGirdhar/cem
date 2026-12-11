@@ -57,3 +57,10 @@ def test_drive_weights_reject_values_outside_their_bounds(name: str, weight: flo
     environment = EnvironmentFeatures(observation_features=1, action_features=1)
     with pytest.raises(ValueError, match=name):
         replace(SIPAgentSettings(environment=environment, level_sizes=()), **{name: weight})
+
+
+@pytest.mark.parametrize("discount", [-0.1, 1.1, math.nan])
+def test_discount_rejects_values_outside_the_unit_interval(discount: float) -> None:
+    environment = EnvironmentFeatures(observation_features=1, action_features=1)
+    with pytest.raises(ValueError, match="discount"):
+        replace(SIPAgentSettings(environment=environment, level_sizes=()), discount=discount)

@@ -1,4 +1,5 @@
 from collections.abc import Mapping
+from dataclasses import replace
 from typing import TypedDict
 
 import equinox as eqx
@@ -25,7 +26,8 @@ def _td_error(n: int, streams: Mapping[str, RngStream], *, discount: float = 1.0
     return TDError.create(
         n,
         predictor_features=2,
-        td_settings=TDSettings(discount=discount),
+        discount=discount,
+        td_settings=TDSettings(),
         streams=streams,
     )
 
@@ -157,12 +159,16 @@ def test_uncertainty_weight_scales_uncertainty_loss(
     td = TDError.create(
         2,
         predictor_features=2,
+        discount=1.0,
         td_settings=TDSettings(uncertainty_weight=uncertainty_weight),
         streams=streams,
     )
     _, out = td.step(**_inputs(2), state=eqx.nn.State(td), streams=streams, inference=True)
+    # The adaptive weight's meta-loss adds the weight times the calibration excess.
     expected = (
-        out.reconstruction_loss + uncertainty_weight * out.uncertainty_loss + out.objectives.loss
+        out.reconstruction_loss
+        + uncertainty_weight * (out.uncertainty_loss + out.calibration_excess)
+        + out.objectives.loss
     )
     assert out.loss == pytest.approx(float(expected))
 
@@ -260,3 +266,51 @@ def test_td_error_holds_predictor_inputs_fixed(streams: Mapping[str, RngStream])
 
     gradients = jax.grad(loss_fn, argnums=(0, 1))(inputs["predictor"], stored)
     assert all(jnp.allclose(leaf, 0.0) for leaf in tree.leaves(gradients))
+
+
+def _with_variance(td: TDError, raw_variance: float) -> TDError:
+    """Give every prediction the same variance by zeroing the output weights."""
+    output = td.prediction_map.layers[-1]
+    return eqx.tree_at(
+        lambda m: (
+            m.prediction_map.layers[-1].weight.value,
+            m.prediction_map.layers[-1].bias_raw_variance.value,
+        ),
+        td,
+        (
+            jnp.zeros_like(output.weight.value),
+            jnp.full_like(output.bias_raw_variance.value, raw_variance),
+        ),
+    )
+
+
+@pytest.mark.parametrize(("raw_variance", "too_broad"), [(10.0, True), (-6.0, False)])
+def test_adaptive_uncertainty_weight_descends_the_calibration_excess(
+    streams: Mapping[str, RngStream], raw_variance: float, *, too_broad: bool
+) -> None:
+    """The weight's gradient is the calibration excess, which is negative for a broad prediction.
+
+    The meta-loss reaches only the weight, so the prediction map's gradient is unchanged.
+    """
+    # Discounting shrinks the inherited breadth, so the target is narrower than a broad prediction.
+    base = _with_variance(_td_error(2, streams, discount=0.5), raw_variance)
+
+    def gradient(*, adaptive: bool) -> tuple[TDError, JaxRealArray]:
+        td = replace(base, fixed_uncertainty_weight=not adaptive)
+        state = eqx.nn.State(td)
+
+        def loss_fn(m: TDError) -> tuple[JaxRealArray, JaxRealArray]:
+            _, out = m.step(**_inputs(2), state=state, streams=streams, inference=True)
+            return out.loss, out.calibration_excess
+
+        grads, excess = eqx.filter_grad(loss_fn, has_aux=True)(td)
+        return grads, excess
+
+    adaptive_grads, excess = gradient(adaptive=True)
+    fixed_grads, _ = gradient(adaptive=False)
+    assert (excess < 0) == too_broad
+    assert adaptive_grads.uncertainty_weight.value == pytest.approx(float(excess))
+    assert fixed_grads.uncertainty_weight.value == 0.0
+    assert tree.all(
+        tree.map(jnp.allclose, adaptive_grads.prediction_map, fixed_grads.prediction_map)
+    )

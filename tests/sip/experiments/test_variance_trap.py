@@ -3,12 +3,12 @@
 import pytest
 
 from cem.commands.registry import experiments
-from cem.sip.experiments.variance_trap import (
+from cem.sip.experiments.return_moments import (
+    ADAPTIVE_UNCERTAINTY_WEIGHT,
     WITH_UNCERTAINTY_LOSS,
     WITHOUT_UNCERTAINTY_LOSS,
-    VarianceTrapExperiment,
-    sip_variance_trap_experiment,
 )
+from cem.sip.experiments.variance_trap import VarianceTrapExperiment, sip_variance_trap_experiment
 
 _SEEDS = 2
 # Without the uncertainty loss, the variance stays about 83 times the return variance, and every
@@ -21,6 +21,12 @@ _TRAPPED_BIAS = 0.05
 _ESCAPE_BY = 1500
 _UNBIASED = 0.1
 _FIXED_POINT = 0.1
+# With an adaptive weight, the prediction escapes from about update 604 to 631, the late weight is
+# about 0.0008, and the late variance lies within 0.4% of the return variance, in every seed of
+# five.
+_ADAPTIVE_ESCAPE_BY = 800
+_VANISHED = 0.01
+_CALIBRATED = 0.05
 
 
 def test_variance_trap_experiment_is_registered() -> None:
@@ -33,7 +39,8 @@ def test_uncertainty_loss_escapes_the_variance_trap() -> None:
 
     Without it, the prediction stays broad, so its mean learns slowly and keeps the sign of its
     initial error. With it, the variance falls to its fixed point, and the mean follows to the
-    return mean without bias.
+    return mean without bias. An adaptive weight escapes sooner and then falls to zero, leaving the
+    variance calibrated.
     """
     experiment = VarianceTrapExperiment(seeds=_SEEDS)
     (plotter,) = experiment.plotters
@@ -48,3 +55,9 @@ def test_uncertainty_loss_escapes_the_variance_trap() -> None:
         assert score["escape_update"] < _ESCAPE_BY
         assert all(abs(bias) < _UNBIASED for bias in score["late_bias"])
         assert abs(score["late_fixed_point_ratio"] - 1.0) < _FIXED_POINT
+    for score in scores[ADAPTIVE_UNCERTAINTY_WEIGHT]:
+        assert score["escape_update"] is not None
+        assert score["escape_update"] < _ADAPTIVE_ESCAPE_BY
+        assert all(abs(bias) < _UNBIASED for bias in score["late_bias"])
+        assert abs(score["late_variance_ratio"] - 1.0) < _CALIBRATED
+        assert score["late_uncertainty_weight"] < _VANISHED

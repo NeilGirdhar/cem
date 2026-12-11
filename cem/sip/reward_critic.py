@@ -43,6 +43,7 @@ class RewardCritic(eqx.Module):
         observation_content_features: Sequence[int],
         predictor_features: Sequence[int],
         reward_features: int = 1,
+        discount: float,
         td_settings: TDSettings,
         streams: Mapping[str, RngStream],
     ) -> RewardCritic:
@@ -79,6 +80,7 @@ class RewardCritic(eqx.Module):
         td_feature = TDFeature.create(
             reward_features,
             predictor_features=sum(prospect_sizes),
+            discount=discount,
             td_settings=td_settings,
             streams=streams,
         )

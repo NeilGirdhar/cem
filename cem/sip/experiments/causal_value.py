@@ -21,6 +21,7 @@ from cem.framework.plotter.plotter import PlottedSeries, Plotter
 from cem.framework.problem import DataSource, Problem
 from cem.framework.solution import Inference, InferenceResult, Telemetries, Telemetry
 from cem.framework.solver import Solver, bool_field, float_field, int_field
+from cem.sip.parameters import META_LEARNING_RATE
 from cem.sip.settings import TDSettings
 from cem.sip.td_error import TDError
 
@@ -45,6 +46,7 @@ class CausalValueConfiguration(NodeConfiguration):
     rewards: JaxRealArray  # (steps + 1,)
     predicted_means: JaxRealArray  # (steps + 1,)
     confounding_objective: JaxRealArray  # scalar
+    uncertainty_weight: JaxRealArray  # scalar
 
 
 class CausalValueModel(TDTrajectoryModel):
@@ -68,15 +70,19 @@ class CausalValueModel(TDTrajectoryModel):
         td_settings: TDSettings,
         streams: Mapping[str, RngStream],
     ) -> CausalValueModel:
-        if td_settings.discount != scenario.discount:
-            msg = "The TD-error circuit must discount as the scenario does"
-            raise ValueError(msg)
-        td_error = TDError.create(1, predictor_features=1, td_settings=td_settings, streams=streams)
+        td_error = TDError.create(
+            1,
+            predictor_features=1,
+            discount=scenario.discount,
+            td_settings=td_settings,
+            streams=streams,
+        )
         return CausalValueModel(
             prediction_map=td_error.prediction_map,
             witnesses=td_error.witnesses,
             discount=td_error.discount,
             uncertainty_weight=td_error.uncertainty_weight,
+            fixed_uncertainty_weight=td_error.fixed_uncertainty_weight,
             scenario=scenario,
             purify=purify,
         )
@@ -109,6 +115,7 @@ class CausalValueModel(TDTrajectoryModel):
             confounding_objective=jnp.mean(
                 jnp.stack([output.confounding_objective for output in outputs])
             ),
+            uncertainty_weight=self.uncertainty_weight.value,
         )
         return ModelResult(
             loss=jnp.mean(jnp.stack(losses)),
@@ -141,7 +148,7 @@ class CausalValueScores:
     slope is the prospect's effect on reward. The sample slopes estimate both references from the
     held-out transitions, each reward paired with the prospect it pays for and the next one: linear
     TD solves E[P (r + γ b P') - b P²] = 0, and the instrumental estimate replaces the first P by
-    the injected noise.
+    the injected noise. The final uncertainty weight is the run's weight after training.
     """
 
     learned_slope: float
@@ -151,6 +158,7 @@ class CausalValueScores:
     sample_td_slope: float
     sample_instrumental_slope: float
     confounding_objective: float
+    final_uncertainty_weight: float
 
 
 def score_causal_value_run(run: Run, scenario: ConfoundedRewardScenario) -> CausalValueScores:
@@ -175,6 +183,7 @@ def score_causal_value_run(run: Run, scenario: ConfoundedRewardScenario) -> Caus
         sample_td_slope=float((current @ rewards) / (current @ difference)),
         sample_instrumental_slope=float((noise @ rewards) / (noise @ difference)),
         confounding_objective=float(np.mean(np.asarray(samples.confounding_objective))),
+        final_uncertainty_weight=float(np.mean(np.asarray(samples.uncertainty_weight))),
     )
 
 
@@ -190,10 +199,14 @@ class CausalValueSolver(Solver[CausalValueProblem]):
     scenario: ConfoundedRewardScenario = eqx.field(default_factory=ConfoundedRewardScenario)
     purify: bool = bool_field(default=True)
     uncertainty_weight: float = eqx.field(static=True, default=1.0)
+    fixed_uncertainty_weight: bool = eqx.field(static=True, default=False)
     training_examples: int = int_field(default=4096, domain=IntDistribution(1, 1 << 16, log=True))
     training_batch_size: int = int_field(default=64, domain=IntDistribution(1, 1 << 10, log=True))
     learning_rate: float = float_field(
         default=0.003, domain=FloatDistribution(1e-4, 1.0, log=True), optimize=True
+    )
+    meta_learning_rate: float = float_field(
+        default=META_LEARNING_RATE, domain=FloatDistribution(1e-6, 1.0, log=True)
     )
     inference_examples: int = int_field(default=256, domain=IntDistribution(1, 1 << 12, log=True))
     inference_batch_size: int = int_field(default=256, domain=IntDistribution(1, 1 << 12, log=True))
@@ -214,14 +227,15 @@ class CausalValueSolver(Solver[CausalValueProblem]):
             self.scenario,
             purify=self.purify,
             td_settings=TDSettings(
-                discount=self.scenario.discount, uncertainty_weight=self.uncertainty_weight
+                uncertainty_weight=self.uncertainty_weight,
+                fixed_uncertainty_weight=self.fixed_uncertainty_weight,
             ),
             streams=streams,
         )
 
     @override
     def gradient_transformations(self) -> DisGradientTransformation:
-        return sgd_gradient_transformations(self.learning_rate)
+        return sgd_gradient_transformations(self.learning_rate, self.meta_learning_rate)
 
 
 class CausalValuePlotter(Plotter):
@@ -275,7 +289,13 @@ class CausalValuePlotter(Plotter):
 RECONSTRUCTION = "Reconstruction"
 PURIFICATION = "Purification"
 PURIFICATION_WITHOUT_UNCERTAINTY_LOSS = "Purification without uncertainty loss"
-CAUSAL_VALUE_ARMS = (RECONSTRUCTION, PURIFICATION, PURIFICATION_WITHOUT_UNCERTAINTY_LOSS)
+PURIFICATION_WITH_ADAPTIVE_UNCERTAINTY_WEIGHT = "Purification with adaptive uncertainty weight"
+CAUSAL_VALUE_ARMS = (
+    RECONSTRUCTION,
+    PURIFICATION,
+    PURIFICATION_WITHOUT_UNCERTAINTY_LOSS,
+    PURIFICATION_WITH_ADAPTIVE_UNCERTAINTY_WEIGHT,
+)
 
 
 class CausalValueExperiment(SeededExperiment):
@@ -285,7 +305,9 @@ class CausalValueExperiment(SeededExperiment):
     injected noise is its instrument. Reconstruction alone should settle at the linear TD fixed
     point, which the confounder biases. With purification, the witnesses over the instrument
     should move the value slope to the prospect's causal effect. The third arm purifies without
-    the uncertainty loss, to separate its effect on purification from the witnesses' own.
+    the uncertainty loss, to separate its effect on purification from the witnesses' own. The
+    fourth starts the uncertainty weight at one and adapts it, so it should reach the causal effect
+    once the weight has fallen to zero.
     """
 
     def __init__(self, solver: CausalValueSolver | None = None, *, seeds: int = SEED_COUNT) -> None:
@@ -293,11 +315,23 @@ class CausalValueExperiment(SeededExperiment):
         super().__init__(
             name="sip-causal-value",
             variants=[
-                Variant(label=RECONSTRUCTION, solver=replace(solver, purify=False)),
-                Variant(label=PURIFICATION, solver=replace(solver, purify=True)),
+                Variant(
+                    label=RECONSTRUCTION,
+                    solver=replace(solver, purify=False, fixed_uncertainty_weight=True),
+                ),
+                Variant(
+                    label=PURIFICATION,
+                    solver=replace(solver, purify=True, fixed_uncertainty_weight=True),
+                ),
                 Variant(
                     label=PURIFICATION_WITHOUT_UNCERTAINTY_LOSS,
-                    solver=replace(solver, purify=True, uncertainty_weight=0.0),
+                    solver=replace(
+                        solver, purify=True, uncertainty_weight=0.0, fixed_uncertainty_weight=True
+                    ),
+                ),
+                Variant(
+                    label=PURIFICATION_WITH_ADAPTIVE_UNCERTAINTY_WEIGHT,
+                    solver=replace(solver, purify=True),
                 ),
             ],
             plotters=[

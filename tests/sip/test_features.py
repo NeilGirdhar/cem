@@ -74,7 +74,8 @@ def _td_feature(n: int, streams: Mapping[str, RngStream], *, discount: float = 1
     return TDFeature.create(
         n,
         predictor_features=2,
-        td_settings=TDSettings(discount=discount),
+        discount=discount,
+        td_settings=TDSettings(),
         streams=streams,
     )
 

@@ -61,11 +61,11 @@ def test_sip_agent_settings_reach_their_circuits(streams: Mapping[str, RngStream
             proportional_witness_hidden_features=6,
         ),
         td_settings=TDSettings(
-            discount=0.8,
             prediction_hidden_features=(9,),
             integral_witness_hidden_features=8,
             proportional_witness_hidden_features=(4,),
         ),
+        discount=0.8,
     )
     agent = SIPAgent.create(settings, streams=streams)
     sensations = agent.sensations.interior_features
@@ -95,7 +95,7 @@ def test_sip_agent_settings_reach_their_circuits(streams: Mapping[str, RngStream
             assert isinstance(witness_map.perceptron.layers[0].weight, LearnableParameter)
 
     td_error = agent.reward_critic.td_feature.td_error
-    assert jnp.isclose(td_error.discount.value, settings.td_settings.discount)
+    assert jnp.isclose(td_error.discount.value, settings.discount)
     assert td_error.prediction_map.layers[0].bias.value.shape == (9,)
     td_witnesses = td_error.witnesses
     assert td_witnesses.integral_map.perceptron.layers[0].bias.value.shape == (8,)

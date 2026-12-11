@@ -16,12 +16,14 @@ from optuna.distributions import FloatDistribution, IntDistribution
 from tjax import JaxRealArray, RngStream
 from tjax.dataclasses import field
 
-from cem.framework.graph import Model, ModelResult, NodeConfiguration
+from cem.framework.graph import DisGradientTransformation, Model, ModelResult, NodeConfiguration
 from cem.framework.plotter import Run, Variant
 from cem.framework.plotter.plotter import PlottedSeries, Plotter
 from cem.framework.problem import DataSource, Problem
 from cem.framework.solution import Inference, InferenceResult, Telemetries, Telemetry
 from cem.framework.solver import Solver, float_field, int_field
+from cem.sip.model import SIPModel
+from cem.sip.parameters import META_LEARNING_RATE
 from cem.sip.settings import TDSettings
 from cem.sip.td_error import TDError
 
@@ -46,6 +48,7 @@ class ReturnMomentsConfiguration(NodeConfiguration):
     reconstruction_loss: JaxRealArray  # scalar
     uncertainty_loss: JaxRealArray  # scalar
     confounding_objective: JaxRealArray  # scalar
+    uncertainty_weight: JaxRealArray  # scalar
 
 
 class ReturnMomentsModel(TDTrajectoryModel):
@@ -64,17 +67,19 @@ class ReturnMomentsModel(TDTrajectoryModel):
         td_settings: TDSettings,
         streams: Mapping[str, RngStream],
     ) -> ReturnMomentsModel:
-        if td_settings.discount != scenario.discount:
-            msg = "The TD-error circuit must discount as the scenario does"
-            raise ValueError(msg)
         td_error = TDError.create(
-            1, predictor_features=scenario.states, td_settings=td_settings, streams=streams
+            1,
+            predictor_features=scenario.states,
+            discount=scenario.discount,
+            td_settings=td_settings,
+            streams=streams,
         )
         return ReturnMomentsModel(
             prediction_map=td_error.prediction_map,
             witnesses=td_error.witnesses,
             discount=td_error.discount,
             uncertainty_weight=td_error.uncertainty_weight,
+            fixed_uncertainty_weight=td_error.fixed_uncertainty_weight,
             scenario=scenario,
         )
 
@@ -108,6 +113,7 @@ class ReturnMomentsModel(TDTrajectoryModel):
             reconstruction_loss=mean([output.reconstruction_loss for output in outputs]),
             uncertainty_loss=mean([output.uncertainty_loss for output in outputs]),
             confounding_objective=mean([output.confounding_objective for output in outputs]),
+            uncertainty_weight=self.uncertainty_weight.value,
         )
         return ModelResult(
             loss=mean([output.loss for output in outputs]),
@@ -132,19 +138,37 @@ class ReturnMomentsTelemetry(Telemetry):
 
 
 @dataclass(frozen=True)
+class UncertaintyArm:
+    """An arm's uncertainty weight, which is either fixed or adaptive.
+
+    An adaptive weight starts at `weight` and falls to zero once the prediction is calibrated, so
+    its fixed point is that of no uncertainty loss.
+    """
+
+    weight: float
+    adaptive: bool = False
+
+    @property
+    def fixed_point_weight(self) -> float:
+        """The uncertainty weight at which the arm's variance settles."""
+        return 0.0 if self.adaptive else self.weight
+
+
+@dataclass(frozen=True)
 class ReturnMomentsScores:
     """One run's predicted return moments at each state against the known ones.
 
     The return means V and variances M solve the chain's Bellman equations. The fixed-point
-    variances are those at which the TD fit with this run's uncertainty weight settles when its
-    means are calibrated; they equal M with no uncertainty loss. Each error is the largest over
+    variances are those at which the TD fit with the arm's settled uncertainty weight settles when
+    its means are calibrated; they equal M with no uncertainty loss. The final uncertainty weight
+    is the run's weight after training. Each error is the largest over
     states: of the absolute mean error, and of the predicted variance's relative error against M
     and against the fixed point. The variance ratio is the mean over states of the predicted
     variance over M. The confounding objective is the held-out mean, which inactive witnesses keep
     at zero.
     """
 
-    uncertainty_weight: float
+    final_uncertainty_weight: float
     return_means: list[float]
     return_variances: list[float]
     fixed_point_variances: list[float]
@@ -158,7 +182,7 @@ class ReturnMomentsScores:
 
 
 def score_return_moments_run(
-    run: Run, scenario: MarkovRewardScenario, uncertainty_weight: float
+    run: Run, scenario: MarkovRewardScenario, arm: UncertaintyArm
 ) -> ReturnMomentsScores:
     samples = run.inference_results.telemetries[ReturnMomentsTelemetry()]
     assert isinstance(samples, ReturnMomentsConfiguration)
@@ -169,11 +193,11 @@ def score_return_moments_run(
 
     means = scenario.return_means()
     variances = scenario.return_variances()
-    fixed_points = scenario.penalized_variances(uncertainty_weight)
+    fixed_points = scenario.penalized_variances(arm.fixed_point_weight)
     predicted_means = per_state(samples.predicted_means)
     predicted_variances = per_state(samples.predicted_variances)
     return ReturnMomentsScores(
-        uncertainty_weight=uncertainty_weight,
+        final_uncertainty_weight=float(np.mean(np.asarray(samples.uncertainty_weight))),
         return_means=means.tolist(),
         return_variances=variances.tolist(),
         fixed_point_variances=fixed_points.tolist(),
@@ -197,11 +221,15 @@ class ReturnMomentsSolver(Solver[ReturnMomentsProblem]):
     _: KW_ONLY
     scenario: MarkovRewardScenario = eqx.field(default_factory=MarkovRewardScenario)
     uncertainty_weight: float = eqx.field(static=True, default=0.0)
+    fixed_uncertainty_weight: bool = eqx.field(static=True, default=False)
     prediction_hidden_features: int = eqx.field(static=True, default=32)
     training_examples: int = int_field(default=2048, domain=IntDistribution(1, 1 << 16, log=True))
     training_batch_size: int = int_field(default=64, domain=IntDistribution(1, 1 << 10, log=True))
     learning_rate: float = float_field(
         default=0.003, domain=FloatDistribution(1e-4, 1.0, log=True), optimize=True
+    )
+    meta_learning_rate: float = float_field(
+        default=META_LEARNING_RATE, domain=FloatDistribution(1e-6, 1.0, log=True)
     )
     inference_examples: int = int_field(default=64, domain=IntDistribution(1, 1 << 12, log=True))
     inference_batch_size: int = int_field(default=64, domain=IntDistribution(1, 1 << 12, log=True))
@@ -219,11 +247,15 @@ class ReturnMomentsSolver(Solver[ReturnMomentsProblem]):
         streams: Mapping[str, RngStream],
     ) -> Model:
         td_settings = TDSettings(
-            discount=self.scenario.discount,
             uncertainty_weight=self.uncertainty_weight,
+            fixed_uncertainty_weight=self.fixed_uncertainty_weight,
             prediction_hidden_features=self.prediction_hidden_features,
         )
         return ReturnMomentsModel.create(self.scenario, td_settings=td_settings, streams=streams)
+
+    @override
+    def gradient_transformations(self) -> DisGradientTransformation:
+        return SIPModel.gradient_transformations(self.learning_rate, self.meta_learning_rate)
 
 
 class ReturnMomentsPlotter(Plotter):
@@ -235,7 +267,7 @@ class ReturnMomentsPlotter(Plotter):
 
     _: KW_ONLY
     scenario: MarkovRewardScenario = field(static=True)
-    uncertainty_weights: Mapping[str, float] = field(static=True)
+    arms: Mapping[str, UncertaintyArm] = field(static=True)
 
     @override
     def telemetries(self) -> Telemetries:
@@ -245,10 +277,10 @@ class ReturnMomentsPlotter(Plotter):
     def plotted_series(self, runs: Sequence[Run]) -> PlottedSeries:
         scores = {
             condition: [
-                score_return_moments_run(run, self.scenario, weight)
+                score_return_moments_run(run, self.scenario, arm)
                 for run in seed_runs(runs, condition)
             ]
-            for condition, weight in self.uncertainty_weights.items()
+            for condition, arm in self.arms.items()
         }
 
         def values(attribute: str) -> list[list[float]]:
@@ -259,11 +291,11 @@ class ReturnMomentsPlotter(Plotter):
 
         variances = self.scenario.return_variances()
         fixed_point_ratios = [
-            [float(np.mean(self.scenario.penalized_variances(weight) / variances))]
-            for weight in self.uncertainty_weights.values()
+            [float(np.mean(self.scenario.penalized_variances(arm.fixed_point_weight) / variances))]
+            for arm in self.arms.values()
         ]
         return bar_chart(
-            list(self.uncertainty_weights),
+            list(self.arms),
             {
                 "variance ratio": (
                     "Predicted variance over return variance",
@@ -285,7 +317,25 @@ class ReturnMomentsPlotter(Plotter):
 
 WITHOUT_UNCERTAINTY_LOSS = "Without uncertainty loss"
 WITH_UNCERTAINTY_LOSS = "With uncertainty loss"
-RETURN_MOMENTS_UNCERTAINTY_WEIGHTS = {WITHOUT_UNCERTAINTY_LOSS: 0.0, WITH_UNCERTAINTY_LOSS: 1.0}
+ADAPTIVE_UNCERTAINTY_WEIGHT = "Adaptive uncertainty weight"
+UNCERTAINTY_ARMS = {
+    WITHOUT_UNCERTAINTY_LOSS: UncertaintyArm(0.0),
+    WITH_UNCERTAINTY_LOSS: UncertaintyArm(1.0),
+    ADAPTIVE_UNCERTAINTY_WEIGHT: UncertaintyArm(1.0, adaptive=True),
+}
+
+
+def uncertainty_variants(solver: ReturnMomentsSolver) -> list[Variant]:
+    """Return one variant for each uncertainty arm."""
+    return [
+        Variant(
+            label=label,
+            solver=replace(
+                solver, uncertainty_weight=arm.weight, fixed_uncertainty_weight=not arm.adaptive
+            ),
+        )
+        for label, arm in UNCERTAINTY_ARMS.items()
+    ]
 
 
 class ReturnMomentsExperiment(SeededExperiment):
@@ -294,7 +344,8 @@ class ReturnMomentsExperiment(SeededExperiment):
     A reward feature reads the chain's state and learns to predict its discounted return. Without
     the uncertainty loss, the predicted mean and variance should match the return's at every state.
     With it, the mean should stay calibrated while the variance settles at the fixed point that
-    the loss's downward pressure predicts.
+    the loss's downward pressure predicts. With an adaptive uncertainty weight, the weight should
+    fall to zero and the variance should match the return's.
     """
 
     def __init__(
@@ -303,16 +354,13 @@ class ReturnMomentsExperiment(SeededExperiment):
         solver = ReturnMomentsSolver() if solver is None else solver
         super().__init__(
             name="sip-return-moments",
-            variants=[
-                Variant(label=condition, solver=replace(solver, uncertainty_weight=weight))
-                for condition, weight in RETURN_MOMENTS_UNCERTAINTY_WEIGHTS.items()
-            ],
+            variants=uncertainty_variants(solver),
             plotters=[
                 ReturnMomentsPlotter(
                     name="return-moments",
-                    title="Predicted return moments with and without the uncertainty loss",
+                    title="Predicted return moments under each uncertainty weight",
                     scenario=solver.scenario,
-                    uncertainty_weights=RETURN_MOMENTS_UNCERTAINTY_WEIGHTS,
+                    arms=UNCERTAINTY_ARMS,
                 )
             ],
             sweep=[{"seed": seed} for seed in range(seeds)],
