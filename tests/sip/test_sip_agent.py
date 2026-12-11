@@ -85,7 +85,7 @@ def test_sip_agent_settings_reach_their_circuits(streams: Mapping[str, RngStream
         witnesses = mismatch.witnesses
         assert witnesses.integral_map.perceptron.layers[0].bias.value.shape == (7,)
         assert witnesses.proportional_map.perceptron.layers[0].bias.value.shape == (6,)
-        assert jnp.isclose(witnesses.causal_weight.value, settings.mismatch_settings.causal_weight)
+        assert jnp.isclose(witnesses.causal_weight.weight, settings.mismatch_settings.causal_weight)
         assert jnp.isclose(
             witnesses.damping_balance.value, settings.mismatch_settings.damping_balance
         )
@@ -100,7 +100,7 @@ def test_sip_agent_settings_reach_their_circuits(streams: Mapping[str, RngStream
     td_witnesses = td_error.witnesses
     assert td_witnesses.integral_map.perceptron.layers[0].bias.value.shape == (8,)
     assert td_witnesses.proportional_map.perceptron.layers[0].bias.value.shape == (4,)
-    assert jnp.isclose(td_witnesses.causal_weight.value, settings.td_settings.causal_weight)
+    assert jnp.isclose(td_witnesses.causal_weight.weight, settings.td_settings.causal_weight)
     assert jnp.isclose(td_witnesses.damping_balance.value, settings.td_settings.damping_balance)
     assert td_error.prediction_map.layers[-1].bias.value.shape == (6,)
     assert td_error.prediction_map.input_pool.dummy_mean.value.shape == (12,)

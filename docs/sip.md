@@ -174,7 +174,7 @@ full configuration and writes chart JSON.
    settings across the runs of each comparison.
 
    - **Damping.** Train three purification arms that differ only in the prediction's update:
-     - integral only (`damping_balance = -∞`, keeping the integral weight of 1);
+     - integral only (no damping term);
      - proportional only (no integral term);
      - both (`causal_weight = 2`, `damping_balance = 0`, so each term has weight 1).
 

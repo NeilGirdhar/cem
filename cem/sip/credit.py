@@ -13,6 +13,7 @@ from cem.framework.graph import FixedParameter
 from cem.npn.gaussian import GaussianNeuralProjection
 from cem.sip.losses import SIPLossOutputs
 from cem.sip.messages import InstrumentedMessage
+from cem.sip.parameters import MetaParameter, multiplier_parameter
 
 
 def predictor_substrate(predictor: InstrumentedMessage) -> NormalNP:
@@ -124,14 +125,16 @@ class Credit(eqx.Module):
     emission, ungated, and no goal enters it. The arriving goal reaches the observation map only
     through the linear and quadratic moments, so no goal level that the substrate cannot predict
     enters credit, and moment and precision credit vanish where there are no experiments.
+
+    The mean and precision shrinkage weights are metaparameters.
     """
 
     lag_filter: FixedParameter[StagedFilter]
     goal_baseline_map: GaussianNeuralProjection
     goal_moment_map: GaussianNeuralProjection
     state_index: eqx.nn.StateIndex[RetainedEmission]  # leaves carry the filter's stage axis
-    mean_shrinkage: float = eqx.field(static=True, default=MEAN_SHRINKAGE)
-    precision_shrinkage: float = eqx.field(static=True, default=PRECISION_SHRINKAGE)
+    mean_shrinkage: MetaParameter  # scalar, nonnegative
+    precision_shrinkage: MetaParameter  # scalar, nonnegative
 
     @classmethod
     def create(
@@ -159,7 +162,7 @@ class Credit(eqx.Module):
         goal_baseline_map: GaussianNeuralProjection,
         goal_moment_map: GaussianNeuralProjection,
     ) -> Credit:
-        """Start with no retained emissions.
+        """Start with no retained emissions and the default shrinkage weights.
 
         Both maps read the predictor substrate. The goal baseline map emits one component, and the
         goal moment map emits each observation channel's linear moment, then each channel's
@@ -192,6 +195,8 @@ class Credit(eqx.Module):
             goal_baseline_map=goal_baseline_map,
             goal_moment_map=goal_moment_map,
             state_index=eqx.nn.StateIndex(lag_filter.init(template)),
+            mean_shrinkage=multiplier_parameter(MEAN_SHRINKAGE),
+            precision_shrinkage=multiplier_parameter(PRECISION_SHRINKAGE),
         )
 
     def goal_moments(self, substrate: NormalNP) -> tuple[JaxRealArray, JaxRealArray, JaxRealArray]:
@@ -248,8 +253,10 @@ class Credit(eqx.Module):
             precision_contribution=stop_gradient(
                 -0.5 * gain * (quadratic_moment + model_curvature)
             ),
-            shrinkage_cotangent=-self.mean_shrinkage * gain * raw.precision * raw.mean,
-            precision_shrinkage_cotangent=-self.precision_shrinkage * gain * (raw.precision - 1.0),
+            shrinkage_cotangent=-self.mean_shrinkage.setting * gain * raw.precision * raw.mean,
+            precision_shrinkage_cotangent=-self.precision_shrinkage.setting
+            * gain
+            * (raw.precision - 1.0),
             total_variance_loss=0.5
             * jnp.sum(jnp.square(total_variance - stop_gradient(squared_experiment))),
             retained=RetainedEmission(

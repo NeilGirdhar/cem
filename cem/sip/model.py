@@ -19,7 +19,11 @@ from cem.framework.graph import (
     ParameterType,
 )
 from cem.framework.problem.data_source import ProblemObservation
-from cem.sip.parameters import WitnessMultiplierParameter
+from cem.sip.parameters import (
+    META_LEARNING_RATE,
+    WitnessMultiplierParameter,
+    meta_gradient_transformations,
+)
 from cem.sip.sip_agent import SIPAgent
 
 
@@ -48,14 +52,18 @@ class SIPModel(Model):
         return SIPModel(agent, FixedParameter(state))
 
     @staticmethod
-    def gradient_transformations(learning_rate: float) -> DisGradientTransformation:
-        """Apply Adam to every learnable parameter.
+    def gradient_transformations(
+        learning_rate: float, meta_learning_rate: float = META_LEARNING_RATE
+    ) -> DisGradientTransformation:
+        """Apply Adam to every learnable parameter except metaparameters.
 
         Witness multipliers are projected onto the nonnegative reals after each Adam step.
+        Metaparameters take SGD at the meta learning rate (see `meta_gradient_transformations`).
         """
         return DisGradientTransformation(
             [
                 (ParameterType(FixedParameter), None),
+                *meta_gradient_transformations(meta_learning_rate),
                 (
                     ParameterType(WitnessMultiplierParameter),
                     ChainedGradientTransformation[Model](

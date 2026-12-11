@@ -12,6 +12,7 @@ from cem.framework.graph import FixedParameter
 from cem.npn.gaussian import GaussianNeuralProjection
 from cem.sip.losses import SIPLossOutputs
 from cem.sip.messages import InstrumentedMessage, variance_from_precision
+from cem.sip.parameters import MetaParameter, multiplier_parameter
 from cem.sip.settings import TDSettings
 from cem.sip.witness import Witnesses, WitnessObjectives, witness_residuals
 
@@ -46,7 +47,7 @@ class TDError(eqx.Module):
     prediction_map: GaussianNeuralProjection
     witnesses: Witnesses
     discount: FixedParameter[JaxRealArray]  # scalar
-    uncertainty_weight: FixedParameter[JaxRealArray]  # scalar
+    uncertainty_weight: MetaParameter  # scalar, nonnegative
     last_predictor_index: eqx.nn.StateIndex[InstrumentedMessage]
 
     @classmethod
@@ -72,9 +73,7 @@ class TDError(eqx.Module):
                 streams=streams,
             ),
             discount=FixedParameter(jnp.asarray(td_settings.discount, dtype=jnp.float64)),
-            uncertainty_weight=FixedParameter(
-                jnp.asarray(td_settings.uncertainty_weight, dtype=jnp.float64)
-            ),
+            uncertainty_weight=multiplier_parameter(td_settings.uncertainty_weight),
             last_predictor_index=eqx.nn.StateIndex(InstrumentedMessage.initial(predictor_features)),
         )
 
@@ -118,7 +117,7 @@ class TDError(eqx.Module):
             uncertainty_loss=uncertainty_loss,
             objectives=objectives,
             loss=reconstruction_loss
-            + self.uncertainty_weight.value * uncertainty_loss
+            + self.uncertainty_weight.setting * uncertainty_loss
             + objectives.loss,
         )
 

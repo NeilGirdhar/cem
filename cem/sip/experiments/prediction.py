@@ -42,11 +42,16 @@ from cem.framework.solution import (
 from cem.framework.solver import Solver, bool_field, float_field, int_field
 from cem.npn.gaussian import MINIMUM_VARIANCE, UNIT_SOFTPLUS_RAW
 from cem.sip.mismatch import Mismatch
-from cem.sip.parameters import WitnessMultiplierParameter
+from cem.sip.parameters import (
+    META_LEARNING_RATE,
+    WitnessMultiplierParameter,
+    meta_gradient_transformations,
+)
 from cem.sip.settings import MismatchSettings
 from cem.sip.witness import (
     Witnesses,
     integral_witness_objective,
+    proportional_witness_objective,
     witness_objectives,
     witness_residuals,
 )
@@ -91,14 +96,16 @@ class PurificationModel(Model):
     confounding objective from the witnesses over the parents' instruments. Without it, only the
     reconstruction loss trains the prediction map.
 
-    Turning off the integral term removes the integral witness's correction from the prediction's
-    update, which leaves proportional-only purification. The integral witness and its multiplier
-    still train on their own objectives, so every variant builds and updates the same modules.
+    Turning off the integral or damping term removes that witness's correction from the
+    prediction's update, which leaves proportional-only or integral-only purification. Both
+    witnesses and the multiplier still train on their own objectives, so every variant builds and
+    updates the same modules.
     """
 
     mismatch: Mismatch
     purify: bool = eqx.field(static=True)
     integral: bool = eqx.field(static=True, default=True)
+    damping: bool = eqx.field(static=True, default=True)
 
     @classmethod
     def create(
@@ -109,6 +116,7 @@ class PurificationModel(Model):
         mismatch_settings: MismatchSettings,
         streams: Mapping[str, RngStream],
         integral: bool = True,
+        damping: bool = True,
     ) -> PurificationModel:
         mismatch = Mismatch.create(
             1,
@@ -117,7 +125,7 @@ class PurificationModel(Model):
             mismatch_settings=mismatch_settings,
             streams=streams,
         )
-        return PurificationModel(mismatch, purify=purify, integral=integral)
+        return PurificationModel(mismatch, purify=purify, integral=integral, damping=damping)
 
     @override
     def infer(
@@ -141,10 +149,14 @@ class PurificationModel(Model):
             jax.lax.stop_gradient(observation.predictor.observation)
         ).to_variance_parametrization()
         loss = outputs.loss if self.purify else outputs.reconstruction_loss
-        if self.purify and not self.integral:
-            loss -= self._integral_correction(
+        if self.purify and not (self.integral and self.damping):
+            integral_term, damping_term = self._purification_terms(
                 observation, prediction, streams=streams, inference=inference
             )
+            if not self.integral:
+                loss -= integral_term
+            if not self.damping:
+                loss -= damping_term
         return ModelResult(
             loss=loss,
             configurations=frozendict(
@@ -157,24 +169,31 @@ class PurificationModel(Model):
             state=state,
         )
 
-    def _integral_correction(
+    def _purification_terms(
         self,
         observation: ConfoundedPredictionObservation,
         prediction: NormalVP,
         *,
         streams: Mapping[str, RngStream],
         inference: bool,
-    ) -> JaxRealArray:
-        """Return the confounding objective's integral term, through which the prediction learns.
+    ) -> tuple[JaxRealArray, JaxRealArray]:
+        """Return the confounding objective's weighted integral and damping terms.
 
-        The witness is held fixed, so subtracting this term changes only the prediction's update.
+        The prediction learns through both terms. The witnesses are held fixed, so subtracting a
+        term changes only the prediction's update.
         """
+        witnesses = self.mismatch.witnesses
         target = jax.lax.stop_gradient(observation.target_observation.to_variance_parametrization())
-        witness = self.mismatch.witnesses.integral_map.infer(
+        integral, proportional = witnesses.infer(
             observation.predictor.instrument, streams=streams, inference=inference
         )
-        return integral_witness_objective(
-            witness_residuals(target, prediction), jax.lax.stop_gradient(witness), None
+        residuals = witness_residuals(target, prediction)
+        integral_weight, damping_weight = witnesses.objective_weights()
+        return (
+            integral_weight
+            * integral_witness_objective(residuals, jax.lax.stop_gradient(integral), None),
+            damping_weight
+            * proportional_witness_objective(residuals, jax.lax.stop_gradient(proportional), None),
         )
 
 
@@ -576,15 +595,19 @@ class NonlinearCurvesPlotter(Plotter):
         }
 
 
-def sgd_gradient_transformations(learning_rate: float) -> DisGradientTransformation:
+def sgd_gradient_transformations(
+    learning_rate: float, meta_learning_rate: float = META_LEARNING_RATE
+) -> DisGradientTransformation:
     """Apply SGD to every learnable parameter, keeping witness multipliers nonnegative.
 
+    Metaparameters take SGD at the meta learning rate (see `meta_gradient_transformations`).
     Under Adam, the prediction and witnesses keep cycling around the causal prediction even with
     the proportional witness; its per-parameter normalization and momentum defeat the damping.
     """
     return DisGradientTransformation(
         [
             (ParameterType(FixedParameter), None),
+            *meta_gradient_transformations(meta_learning_rate),
             (
                 ParameterType(WitnessMultiplierParameter),
                 ChainedGradientTransformation[Model](
@@ -603,6 +626,7 @@ class PurificationSolver(Solver[ConfoundedPredictionProblem]):
     scenario: ConfoundedPredictionScenario = eqx.field(default_factory=ConfoundedPredictionScenario)
     purify: bool = bool_field(default=True)
     integral: bool = bool_field(default=True)
+    damping: bool = bool_field(default=True)
     mismatch_settings: MismatchSettings = eqx.field(static=True, default_factory=MismatchSettings)
     training_examples: int = int_field(default=40_000, domain=IntDistribution(1, 1 << 20, log=True))
     training_batch_size: int = int_field(default=64, domain=IntDistribution(1, 1 << 12, log=True))
@@ -630,6 +654,7 @@ class PurificationSolver(Solver[ConfoundedPredictionProblem]):
             mismatch_settings=self.mismatch_settings,
             streams=streams,
             integral=self.integral,
+            damping=self.damping,
         )
 
     @override
@@ -1054,12 +1079,8 @@ VARIANCE_MISMATCH_SETTINGS = MismatchSettings(
 
 def _damping_variants(solver: PurificationSolver) -> list[Variant]:
     """Return the three purification arms, which differ only in the prediction's update."""
-    settings = solver.mismatch_settings
     return [
-        Variant(
-            label=INTEGRAL_ONLY,
-            solver=replace(solver, mismatch_settings=settings.without_damping()),
-        ),
+        Variant(label=INTEGRAL_ONLY, solver=replace(solver, damping=False)),
         Variant(label=PROPORTIONAL_ONLY, solver=replace(solver, integral=False)),
         Variant(label=INTEGRAL_AND_PROPORTIONAL, solver=solver),
     ]

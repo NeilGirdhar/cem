@@ -53,10 +53,9 @@ The claim, its arms, and the expected outcomes are in [`sip.md`](sip.md#tested-c
       oscillation.
     - Confirm that the variance witness moves the fixed-mean curve within the budget. The variance
       residual contains the squared mean residual, whose standard deviation is about 6.
-- **Ablation switches.** Allow `damping_balance = -∞` in `MismatchSettings` (`without_damping`),
-  which keeps the integral weight of 1 and removes the proportional term. Drop the integral term
-  from the prediction's update with a flag on the experiment's model, so the circuit and the thesis
-  keep a single integral term. In every arm, each witness keeps training on its own loss.
+- **Ablation switches.** Drop the integral or damping term from the prediction's update with a
+  flag on the experiment's model (`integral`, `damping`), so the circuit and the thesis keep both
+  terms. In every arm, each witness keeps training on its own loss.
 - **Matched runs.** Every arm builds the same modules, including witnesses whose output it
   ignores, so arms with the same seed start from identical parameters and see the same batches.
 - **Effect telemetry.** Measure the effect as the difference between the predictions at the
@@ -121,9 +120,11 @@ Steps:
 
 - [x] Expose each metaparameter as a fixed setting whose default reproduces the previous
   behaviour.
-- [ ] Add a `MetaParameter` subclass of `LearnableParameter`, with a `MultiplierParameter`
-  subclass for the nonnegative ones that the witness multiplier joins, and route both to SGD at a
-  meta learning rate.
+- [x] Add `MetaParameter`, read with gradients stopped and kept within static bounds: multipliers
+  in $[0, 10^3]$ for the shrinkage and uncertainty weights, log weights in $[10^{-3}, 10^3]$ for the
+  causal, curiosity, and tracking weights, and the balance in $[-4, 4]$. Route them to SGD at a meta
+  learning rate. Experiments that keep the default `Solver` routing must add this entry before
+  learning a metaparameter.
 - [ ] Learn the uncertainty weight; check experiments 14–16 (the variance reaches the return
   variance, purification reaches the causal slope, and the prediction still escapes the trap).
 - [ ] Learn the causal weight; check experiment 15's stall.

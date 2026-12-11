@@ -62,9 +62,10 @@ def _purification_model(*, purify: bool, integral: bool) -> PurificationModel:
     return PurificationModel.create(
         1,
         purify=purify,
-        mismatch_settings=MismatchSettings().without_damping(),
+        mismatch_settings=MismatchSettings(),
         streams=create_streams({"parameters": jr.key(1)}),
         integral=integral,
+        damping=False,
     )
 
 
@@ -81,7 +82,7 @@ def test_dropping_the_integral_term_changes_only_the_prediction_update() -> None
         for purify, integral in ((False, True), (True, True), (True, False))
     }
     reconstruction = gradients[False, True].mismatch.prediction_map
-    # With zero damping and no integral term, only reconstruction trains the prediction.
+    # With neither the damping nor the integral term, only reconstruction trains the prediction.
     proportional_only = gradients[True, False].mismatch
     assert tree.all(tree.map(jnp.allclose, proportional_only.prediction_map, reconstruction))
     assert not tree.all(

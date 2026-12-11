@@ -9,12 +9,12 @@ import equinox as eqx
 import jax.numpy as jnp
 import jax.random as jr
 from efax import NormalNP, NormalPP, parameter_concat
-from tjax import JaxRealArray, KeyArray, RngStream
+from tjax import KeyArray, RngStream
 
-from cem.framework.graph import FixedParameter
 from cem.sip.features import SIPFeatureOutputs
 from cem.sip.intentions import Intentions
 from cem.sip.losses import SIPLossOutputs
+from cem.sip.parameters import LogWeightParameter, log_weight_parameter
 from cem.sip.reward_critic import RewardCritic, RewardCriticOutputs
 from cem.sip.sensations import Sensations
 from cem.sip.settings import SIPAgentSettings
@@ -32,15 +32,15 @@ class SIPAgentOutputs(SIPLossOutputs):
 class SIPAgent(eqx.Module):
     """Interpret observations and choose actions that seek higher expected reward.
 
-    The curiosity and tracking weights scale the intrinsic reward channels (see
-    `SIPAgentSettings`). See `causal-agent-arch-figure` in the thesis.
+    The curiosity and tracking weights are metaparameters that scale the intrinsic reward channels
+    (see `SIPAgentSettings`). See `causal-agent-arch-figure` in the thesis.
     """
 
     sensations: Sensations
     intentions: Intentions
     reward_critic: RewardCritic
-    curiosity_weight: FixedParameter[JaxRealArray]  # scalar
-    tracking_weight: FixedParameter[JaxRealArray]  # scalar
+    curiosity_weight: LogWeightParameter  # scalar
+    tracking_weight: LogWeightParameter  # scalar
 
     @classmethod
     def create(
@@ -106,12 +106,8 @@ class SIPAgent(eqx.Module):
             sensations=sensations,
             intentions=intentions,
             reward_critic=reward_critic,
-            curiosity_weight=FixedParameter(
-                jnp.asarray(agent_settings.curiosity_weight, dtype=jnp.float64)
-            ),
-            tracking_weight=FixedParameter(
-                jnp.asarray(agent_settings.tracking_weight, dtype=jnp.float64)
-            ),
+            curiosity_weight=log_weight_parameter(agent_settings.curiosity_weight),
+            tracking_weight=log_weight_parameter(agent_settings.tracking_weight),
         )
 
     def step(
@@ -180,10 +176,10 @@ class SIPAgent(eqx.Module):
         # Each sensation contributes its weighted confounding objective as curiosity and its
         # weighted, negated reconstruction loss as tracking, so tracking rewards predictable
         # sensation. Both enter the reward observation with unit precision.
-        curiosity = self.curiosity_weight.value * jnp.stack(
+        curiosity = self.curiosity_weight.weight * jnp.stack(
             [out.confounding_objective for out in sensation_outputs]
         )
-        tracking = -self.tracking_weight.value * jnp.stack(
+        tracking = -self.tracking_weight.weight * jnp.stack(
             [out.reconstruction_loss for out in sensation_outputs]
         )
         intrinsic_precision = jnp.ones_like(curiosity)

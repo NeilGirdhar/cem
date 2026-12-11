@@ -102,6 +102,23 @@ does. Give it its own parameter class and route that class to a transform chaine
 `KeepParamsNonnegative`, which projects the parameter onto the nonnegative reals after each update.
 The SIP witness multiplier (`WitnessMultiplierParameter`) uses this pattern.
 
+SIP's metaparameters (`cem/sip/parameters.py`) are weights that no principle fixes, such as loss
+weights. A `MetaParameter` is read through its `setting` property, which stops gradients, so the
+circuit's losses never train it; only its own meta-loss does. Each has static bounds, so one whose
+meta-loss cannot reach its target stops at a bound rather than growing without limit. There are
+three kinds:
+
+- a multiplier (`multiplier_parameter`), a nonnegative weight that can reach zero when its
+  constraint is slack;
+- a log weight (`LogWeightParameter`), a positive weight stored as its log and read through
+  `weight`, so each step scales it by a factor;
+- a balance (`balance_parameter`), a signed log ratio between two weights.
+
+`meta_gradient_transformations` routes metaparameters to SGD at a slower meta learning rate,
+followed by `KeepMetaParametersInBounds`. SIP's routing tables place this entry before
+`LearnableParameter`; the default `Solver` routing does not, so there metaparameters train with Adam
+at the main learning rate and without bounds.
+
 ## Training infrastructure
 
 `DisModel` and `DisGradientTransformation` (`cem/framework/graph/disassembled.py`)\

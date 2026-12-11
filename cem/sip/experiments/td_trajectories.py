@@ -10,12 +10,13 @@ from tjax import JaxRealArray, RngStream
 from cem.framework.graph import FixedParameter, Model
 from cem.npn.gaussian import GaussianNeuralProjection
 from cem.sip.messages import InstrumentedMessage
+from cem.sip.parameters import MetaParameter
 from cem.sip.td_error import TDError, TDErrorOutputs
 from cem.sip.witness import Witnesses
 
 
 class TDTrajectoryModel(Model):
-    """A reward feature's TD-error circuit, stored as its maps and fixed settings.
+    """A reward feature's TD-error circuit, stored as its maps, settings, and metaparameters.
 
     Each example is one trajectory, which a freshly assembled circuit steps through. The model
     stores the parts rather than the circuit because the framework requires every array in a model
@@ -25,7 +26,7 @@ class TDTrajectoryModel(Model):
     prediction_map: GaussianNeuralProjection
     witnesses: Witnesses
     discount: FixedParameter[JaxRealArray]
-    uncertainty_weight: FixedParameter[JaxRealArray]
+    uncertainty_weight: MetaParameter
 
     def td_error(self) -> TDError:
         """Assemble the TD-error circuit, starting from the initial feature state."""

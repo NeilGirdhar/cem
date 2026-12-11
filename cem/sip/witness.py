@@ -9,10 +9,15 @@ import jax.numpy as jnp
 from efax import NormalNP, NormalVP
 from tjax import JaxRealArray, RngStream
 
-from cem.framework.graph import FixedParameter
 from cem.perceptron.mlp import MLP
 from cem.sip.gain import gain_gated
-from cem.sip.parameters import WitnessMultiplierParameter
+from cem.sip.parameters import (
+    LogWeightParameter,
+    MetaParameter,
+    WitnessMultiplierParameter,
+    balance_parameter,
+    log_weight_parameter,
+)
 from cem.sip.settings import PurificationSettings
 
 
@@ -253,17 +258,17 @@ def witness_objectives(
 class Witnesses(eqx.Module):
     """The integral and proportional witnesses that test one prediction's residuals.
 
-    A nonnegative multiplier bounds the integral witness's norm. A fixed causal weight and damping
-    balance set the weights of the two objectives within the confounding objective (see
-    `PurificationSettings`). The mismatch and TD-error circuits
+    A nonnegative multiplier bounds the integral witness's norm. The causal weight and damping
+    balance, both metaparameters, set the weights of the two objectives within the confounding
+    objective (see `PurificationSettings`). The mismatch and TD-error circuits
     each hold one. See `sip-confounding-witness` and `sip-proportional-witness` in the thesis.
     """
 
     integral_map: IntegralWitnessMap
     proportional_map: ProportionalWitnessMap
     multiplier: WitnessMultiplierParameter  # scalar
-    causal_weight: FixedParameter[JaxRealArray]  # scalar
-    damping_balance: FixedParameter[JaxRealArray]  # scalar
+    causal_weight: LogWeightParameter  # scalar
+    damping_balance: MetaParameter  # scalar
 
     @classmethod
     def create(
@@ -294,10 +299,8 @@ class Witnesses(eqx.Module):
                 streams=streams,
             ),
             multiplier=WitnessMultiplierParameter(jnp.zeros(())),
-            causal_weight=FixedParameter(jnp.asarray(settings.causal_weight, dtype=jnp.float64)),
-            damping_balance=FixedParameter(
-                jnp.asarray(settings.damping_balance, dtype=jnp.float64)
-            ),
+            causal_weight=log_weight_parameter(settings.causal_weight),
+            damping_balance=balance_parameter(settings.damping_balance),
         )
 
     def objective_weights(self) -> tuple[JaxRealArray, JaxRealArray]:
@@ -305,8 +308,8 @@ class Witnesses(eqx.Module):
 
         They sum to the causal weight, divided by the damping balance (see `PurificationSettings`).
         """
-        causal_weight = self.causal_weight.value
-        balance = self.damping_balance.value
+        causal_weight = self.causal_weight.weight
+        balance = self.damping_balance.setting
         return causal_weight * jax.nn.sigmoid(-balance), causal_weight * jax.nn.sigmoid(balance)
 
     def infer(
