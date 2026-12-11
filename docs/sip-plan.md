@@ -107,8 +107,10 @@ where the signal is zero. Running averages are written $\bar{x}$ and the meta le
   proportional witness. A negative cosine means overshoot. Update $b ← b - η(\bar{c} + ε_b)$,
   clipped to $[-4, 4]$; the small drift $ε_b$ favours the integral side when nothing oscillates.
 - **Uncertainty weight $ω ≥ 0$.** Calibration excess
-  $e = ((μ_\text{boot} - μ)^2 + σ^2_\text{boot}) / σ^2 - 1$ for each step, whose conditional mean
-  is zero when calibrated and about $γ^2 - 1$ in the variance trap. Update $ω ← \max(0, ω - η e)$.
+  $e = -2σ^2 ∂(L_\text{rec} + L_\text{conf})/∂σ^2$ for each step, the natural-gradient push of the
+  circuit's other losses on the variance. With reconstruction alone it is
+  $((μ_\text{boot} - μ)^2 + σ^2_\text{boot}) / σ^2 - 1$, whose conditional mean is zero when
+  calibrated and about $γ^2 - 1$ in the variance trap. Update $ω ← \max(0, ω - η e)$.
   Any positive ω makes the variance too narrow, which makes $e$ positive, so ω needs no margin to
   decay to zero.
 - **Curiosity and tracking weights, in log space.** Emitter credit on environment reward: perturb
@@ -133,14 +135,16 @@ Steps:
       is 1.000–1.004, against 0.30 with the fixed weight.
     - Experiment 14: the weight falls to 0.0003–0.0027, and the variance error is 0.011–0.029, as
       without the uncertainty loss (0.010–0.031).
-    - Experiment 15: the slope reaches 1.07–1.17, against 0.96–0.98 with the fixed weight and
-      1.44–1.68 without the loss, and the confounding objective stays at 0.20–0.36. The weight
-      settles at 0.3–0.9 rather than zero, a quadrupled budget leaves the slope at 1.12–1.25, and a
-      tenfold meta learning rate raises the weight.
-- [ ] Find why experiment 15's uncertainty weight settles above zero. A likely cause is that the
-  witnesses' variance residual holds the variance above reconstruction's calibration point, so the
-  calibration excess vanishes while the weight is positive.
-- [ ] Learn the causal weight; check experiment 15's stall.
+    - Experiment 15: the weight first measured calibration against reconstruction alone. The
+      variance witness settles the variance above that point, so the weight regrew to 0.3–0.9,
+      fought purification, and left the slope at 1.07–1.17. Measuring the excess as the
+      natural-gradient push of reconstruction and the confounding objective together,
+      $-2σ^2 ∂(L_\text{rec} + L_\text{conf})/∂σ^2$, which equals the variance ratio less one with
+      reconstruction alone, fixes this: the weight ends at zero, and the slope reaches 1.34–1.68,
+      as without the loss (1.44–1.68), against 0.96–0.98 with the fixed weight. Experiments 14 and
+      16 are unchanged, since their witnesses are inactive.
+- [ ] Learn the causal weight. Experiment 15's stall came from the uncertainty loss, not the norm
+  bound, so check it on a case where the bound binds.
 - [ ] Learn the balance; check experiment 6's damping arms.
 - [ ] Learn the shrinkage weights; check experiment 11.
 - [ ] Learn the curiosity and tracking weights in the full agent.

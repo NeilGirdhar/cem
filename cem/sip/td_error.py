@@ -1,6 +1,6 @@
 """SIP TD-error circuit: bootstrap TD reward prediction with integral and proportional witnesses."""
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 
 import equinox as eqx
 import jax
@@ -14,7 +14,12 @@ from cem.sip.losses import SIPLossOutputs
 from cem.sip.messages import InstrumentedMessage, variance_from_precision
 from cem.sip.parameters import MetaParameter, multiplier_parameter
 from cem.sip.settings import TDSettings
-from cem.sip.witness import Witnesses, WitnessObjectives, witness_residuals
+from cem.sip.witness import (
+    Witnesses,
+    WitnessObjectives,
+    witness_objectives,
+    witness_residuals,
+)
 
 
 class TDErrorOutputs(SIPLossOutputs):
@@ -45,17 +50,19 @@ class TDError(eqx.Module):
     The uncertainty loss frees a broad prediction from the variance trap, where reconstruction's
     variance gradient vanishes, but it biases a calibrated prediction's variance down. Adapting the
     uncertainty weight keeps the first without the second. Its signal is the calibration excess,
-    the bootstrap target's expected squared distance from the delayed prediction's mean over the
-    predicted variance, less one:
+    the natural-gradient push that the circuit's other losses, reconstruction and the confounding
+    objective, exert on the predicted variance σ²:
 
-        ((μ_boot - μ)² + σ²_boot) / σ² - 1.
+        e = -2 σ² ∂(L_rec + L_conf)/∂σ².
 
-    Its conditional mean is zero where the variance is calibrated, negative where the prediction
-    is too broad, and positive where it is too narrow. The weight descends the meta-loss ω e for
-    weight ω and calibration excess e, held fixed, so it grows while the prediction is too broad
-    and falls while it is too narrow. Since any positive weight makes the variance too narrow, the
-    weight falls to zero once the prediction is calibrated. See `sip-td-error-circuit` in the
-    thesis.
+    Its conditional mean is zero at the variance those losses settle at, negative where the
+    prediction is broader, and positive where it is narrower. With reconstruction alone, it is
+    ((μ_boot - μ)² + σ²_boot) / σ² - 1. The weight descends the meta-loss ω e for weight ω and
+    calibration excess e, held fixed, so it grows while the prediction is too broad and falls while
+    it is too narrow. Since any positive weight makes the variance too narrow, the weight falls to
+    zero once the prediction settles. Measuring against reconstruction alone would let the weight
+    fight purification, whose variance residual can settle the variance elsewhere. See
+    `sip-td-error-circuit` in the thesis.
     """
 
     prediction_map: GaussianNeuralProjection
@@ -117,26 +124,30 @@ class TDError(eqx.Module):
         current_prediction = self._predict(predictor.observation)
 
         moments = self._moments(reward_observation, current_prediction, delayed_prediction)
-        residuals = witness_residuals(moments.bootstrap, moments.delayed)
-
-        reconstruction_loss = jnp.sum(moments.bootstrap.cross_entropy(moments.delayed))
-        uncertainty_loss = jnp.sum(moments.delayed.variance)
-        calibration_excess = jax.lax.stop_gradient(
-            jnp.mean(
-                (
-                    jnp.square(moments.bootstrap.mean - moments.delayed.mean)
-                    + moments.bootstrap.variance
-                )
-                / moments.delayed.variance
-                - 1.0
-            )
+        integral, proportional = self.witnesses.infer(
+            delayed.instrument, streams=streams, inference=inference
         )
+        integral_weight, damping_weight = self.witnesses.objective_weights()
+
+        def score(prediction: NormalVP) -> tuple[JaxRealArray, WitnessObjectives]:
+            """Return the reconstruction loss and witness objectives of a delayed prediction."""
+            objectives = witness_objectives(
+                witness_residuals(moments.bootstrap, prediction),
+                integral_witness=integral,
+                proportional_witness=proportional,
+                gain=None,
+                multiplier=self.witnesses.multiplier.value,
+                integral_weight=integral_weight,
+                damping_weight=damping_weight,
+            )
+            return jnp.sum(moments.bootstrap.cross_entropy(prediction)), objectives
+
+        reconstruction_loss, objectives = score(moments.delayed)
+        uncertainty_loss = jnp.sum(moments.delayed.variance)
+        calibration_excess = self._calibration_excess(moments.delayed, score)
         loss = reconstruction_loss + self.uncertainty_weight.setting * uncertainty_loss
         if not self.fixed_uncertainty_weight:
             loss += self.uncertainty_weight.value * calibration_excess
-        objectives = self.witnesses.objectives(
-            residuals, delayed.instrument, gain=None, streams=streams, inference=inference
-        )
 
         advantage = moments.bootstrap.mean - moments.delayed.mean
 
@@ -150,6 +161,22 @@ class TDError(eqx.Module):
             objectives=objectives,
             loss=loss + objectives.loss,
         )
+
+    @staticmethod
+    def _calibration_excess(
+        delayed: NormalVP,
+        score: Callable[[NormalVP], tuple[JaxRealArray, WitnessObjectives]],
+    ) -> JaxRealArray:
+        """Return the calibration excess, averaged over channels, with gradients stopped."""
+        mean = jax.lax.stop_gradient(delayed.mean)
+        variance = jax.lax.stop_gradient(delayed.variance)
+
+        def other_losses(variance: JaxRealArray) -> JaxRealArray:
+            reconstruction_loss, objectives = score(NormalVP(mean, variance))
+            return reconstruction_loss + objectives.confounding_objective
+
+        push = jax.grad(other_losses)(variance)
+        return jax.lax.stop_gradient(jnp.mean(-2.0 * variance * push))
 
     def _predict(self, predictor_observations: NormalNP) -> NormalNP:
         """Predict return with the predictor observations held fixed.

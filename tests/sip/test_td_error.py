@@ -314,3 +314,29 @@ def test_adaptive_uncertainty_weight_descends_the_calibration_excess(
     assert tree.all(
         tree.map(jnp.allclose, adaptive_grads.prediction_map, fixed_grads.prediction_map)
     )
+
+
+def test_calibration_excess_without_witnesses_is_the_variance_ratio(
+    streams: Mapping[str, RngStream],
+) -> None:
+    """With silent witnesses, the excess is the spread over the predicted variance, less one."""
+    td = _td_error(2, streams, discount=0.5)
+    for name in _WITNESS_MAPS:
+        layer = getattr(td.witnesses, name).perceptron.layers[-1]
+        td = eqx.tree_at(
+            lambda m, name=name: (
+                getattr(m.witnesses, name).perceptron.layers[-1].weight.value,
+                getattr(m.witnesses, name).perceptron.layers[-1].bias.value,
+            ),
+            td,
+            (jnp.zeros_like(layer.weight.value), jnp.zeros_like(layer.bias.value)),
+        )
+    state = eqx.nn.State(td)
+    inputs = _inputs(2)
+    delayed = td._predict(state.get(td.last_predictor_index).observation)  # ruff: ignore[private-member-access]
+    current = td._predict(inputs["predictor"].observation)  # ruff: ignore[private-member-access]
+    moments = td._moments(inputs["reward_observation"], current, delayed)  # ruff: ignore[private-member-access]
+    _, out = td.step(**inputs, state=state, streams=streams, inference=True)
+    spread = jnp.square(moments.bootstrap.mean - moments.delayed.mean) + moments.bootstrap.variance
+    expected = jnp.mean(spread / moments.delayed.variance - 1.0)
+    assert out.calibration_excess == pytest.approx(float(expected))

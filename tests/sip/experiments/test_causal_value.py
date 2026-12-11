@@ -18,14 +18,14 @@ from cem.sip.experiments.scenarios import ConfoundedRewardScenario
 _SEEDS = 2
 # Reconstruction's slope lies within about 0.01 of the linear TD fixed point in every seed of five.
 _TD_FIXED_POINT = 0.05
-# Without the uncertainty loss, purification's slope lies within about 0.11 of the causal slope
-# in every seed of five; integral purification keeps it oscillating about the effect.
-_CAUSAL = 0.15
+# Without the uncertainty loss, or with an adaptive weight, purification's slope lies within about
+# 0.18 of the causal slope in every seed of five; integral purification keeps it oscillating about
+# the effect.
+_CAUSAL = 0.2
 # With it, the slope stalls between 0.95 and 0.98 in every seed of five.
 _STALLED = (0.85, 1.1)
-# With an adaptive weight, the slope reaches 1.07 to 1.17 in every seed of five, because the
-# weight settles between 0.3 and 0.9 rather than at zero.
-_PARTIAL = (1.0, 1.35)
+# The adaptive weight ends at zero in every seed of five.
+_VANISHED = 0.01
 
 
 def test_causal_value_experiment_is_registered() -> None:
@@ -53,7 +53,7 @@ def test_purification_reaches_the_causal_value_only_without_the_uncertainty_loss
 
     Without the uncertainty loss, purification reaches the prospect's causal effect. With it,
     purification stalls about halfway, and the confounding objective stays positive. An adaptive
-    weight gets past the stall but not to β.
+    weight falls to zero, so purification reaches β.
     """
     experiment = CausalValueExperiment(seeds=_SEEDS)
     (plotter,) = experiment.plotters
@@ -66,6 +66,6 @@ def test_purification_reaches_the_causal_value_only_without_the_uncertainty_loss
     low, high = _STALLED
     for score in scores[PURIFICATION]:
         assert low < score["learned_slope"] < high
-    low, high = _PARTIAL
     for score in scores[PURIFICATION_WITH_ADAPTIVE_UNCERTAINTY_WEIGHT]:
-        assert low < score["learned_slope"] < high
+        assert abs(score["learned_slope"] - score["causal_slope"]) < _CAUSAL
+        assert score["final_uncertainty_weight"] < _VANISHED
