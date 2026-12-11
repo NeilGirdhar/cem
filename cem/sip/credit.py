@@ -33,10 +33,11 @@ def predictor_substrate(predictor: InstrumentedMessage) -> NormalNP:
     )
 
 
-# The default precision that precision shrinkage pulls the raw precision toward, and its weight.
-# For unit experiments, whose squared quadratic experiment averages about 2, the weight biases
-# precision credit's fixed point toward the prior by about 5%.
-PRIOR_PRECISION = 1.0
+# The default weights of mean shrinkage and precision shrinkage. Mean shrinkage pulls the raw mean
+# toward zero and precision shrinkage pulls the raw precision toward one, the unit scale that every
+# SIP message assumes. For unit experiments, whose squared quadratic experiment averages about 2,
+# the precision shrinkage weight biases precision credit's fixed point toward one by about 5%.
+MEAN_SHRINKAGE = 1.0
 PRECISION_SHRINKAGE = 0.025
 
 
@@ -67,10 +68,10 @@ class CreditEmission(eqx.Module):
     cotangents of moment and precision credit, which the observation projection pulls back. Both
     come from the goal moment map's gated predictions for this emission's substrate.
     `shrinkage_cotangent` is shrinkage credit in raw-mean coordinates: the descent cotangent of the
-    mean shrinkage loss, whose weight is the emission's gain-weighted raw precision.
-    `precision_shrinkage_cotangent` is shrinkage credit in raw-precision coordinates: the descent
-    cotangent of the precision shrinkage loss ρ γ (κ - κ₀)² / 2, which pulls the raw precision κ
-    toward a prior κ₀, so precision settles there where no experiment informs it.
+    mean shrinkage loss λ γ κ μ² / 2, for mean shrinkage weight λ, gain γ, raw precision κ, and
+    raw mean μ. `precision_shrinkage_cotangent` is shrinkage credit in raw-precision coordinates:
+    the descent cotangent of the precision shrinkage loss ρ γ (κ - 1)² / 2, which pulls κ toward
+    one, so precision settles there where no experiment informs it.
     `total_variance_loss` fits the goal moment map's expected total variance, ungated, to the
     expected square of the noised instrument mean. See `sip-credit-architecture` in the thesis.
     """
@@ -129,7 +130,7 @@ class Credit(eqx.Module):
     goal_baseline_map: GaussianNeuralProjection
     goal_moment_map: GaussianNeuralProjection
     state_index: eqx.nn.StateIndex[RetainedEmission]  # leaves carry the filter's stage axis
-    prior_precision: float = eqx.field(static=True, default=PRIOR_PRECISION)
+    mean_shrinkage: float = eqx.field(static=True, default=MEAN_SHRINKAGE)
     precision_shrinkage: float = eqx.field(static=True, default=PRECISION_SHRINKAGE)
 
     @classmethod
@@ -223,10 +224,11 @@ class Credit(eqx.Module):
         the positive gain gives -γ (q + κ c² / 2) / 2, whose fixed point puts κ at the goal's
         curvature per unit of gain. The second term is the model's own curvature, which holds no
         goal and uses this emission's experiment. Precision shrinkage pulls the raw precision toward
-        the prior, so with precision credit the fixed point is a weighted average of the fitted
-        curvature and the prior. The mean shrinkage weight is the emission's
-        gain-weighted raw precision. The expected total variance is fitted, ungated, to this
-        emission's squared instrument mean, so it estimates E[squared instrument mean | S].
+        one, so with precision credit the fixed point is a weighted average of the fitted curvature
+        and one. Mean shrinkage pulls the raw mean toward zero with the emission's gain-weighted raw
+        precision, scaled by the mean shrinkage weight. The expected total variance is fitted,
+        ungated, to this emission's squared instrument mean, so it estimates E[squared instrument
+        mean | S].
         """
         instrument = noised_instrument.to_precision_parametrization()
         raw = raw_observation.to_precision_parametrization()
@@ -246,10 +248,8 @@ class Credit(eqx.Module):
             precision_contribution=stop_gradient(
                 -0.5 * gain * (quadratic_moment + model_curvature)
             ),
-            shrinkage_cotangent=-gain * raw.precision * raw.mean,
-            precision_shrinkage_cotangent=-self.precision_shrinkage
-            * gain
-            * (raw.precision - self.prior_precision),
+            shrinkage_cotangent=-self.mean_shrinkage * gain * raw.precision * raw.mean,
+            precision_shrinkage_cotangent=-self.precision_shrinkage * gain * (raw.precision - 1.0),
             total_variance_loss=0.5
             * jnp.sum(jnp.square(total_variance - stop_gradient(squared_experiment))),
             retained=RetainedEmission(

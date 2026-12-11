@@ -33,7 +33,6 @@ from cem.framework.solver import Solver, float_field, int_field
 from cem.npn.gaussian import GaussianNeuralProjection
 from cem.sip.credit import (
     PRECISION_SHRINKAGE,
-    PRIOR_PRECISION,
     Credit,
     CreditEmission,
     CreditOutputs,
@@ -1100,12 +1099,11 @@ class PrecisionCreditScores:
 
     Precision credit's expected cotangent on the raw precision κ is E[-γ (q + κ c² / 2) / 2], where
     q is the fitted quadratic goal moment per unit of gain and c the quadratic experiment, and
-    precision shrinkage adds E[-ρ γ (κ - κ₀)]. Their sum is affine in κ, and its zero, floored at
+    precision shrinkage adds E[-ρ γ (κ - 1)]. Their sum is affine in κ, and its zero, floored at
     zero, is the precision that the circuit settles at: a weighted average of the fitted curvature
-    and the prior κ₀. The
-    per-emission rule that it replaced scales the quadratic contribution γ ι² by the quadratic goal
-    residual, the goal residual plus the centred cost κ γ ι² / 2; its fixed point uses the cost's
-    mean given the substrate, fitted here by a cubic regression on the substrate.
+    and one. The per-emission rule that it replaced scales the quadratic contribution γ ι² by the
+    quadratic goal residual, the goal residual plus the centred cost κ γ ι² / 2; its fixed point
+    uses the cost's mean given the substrate, fitted here by a cubic regression on the substrate.
 
     The lower and upper fixed points restrict moment credit to emissions whose substrate is
     negative or nonnegative. The miscentring is the mean quadratic experiment, and the shrinkage
@@ -1144,7 +1142,7 @@ def score_precision_credit_run(run: Run, curvature: float) -> PrecisionCreditSco
     substrate = scalars(samples.substrate)
     upper = substrate >= 0.0
     # Precision credit plus precision shrinkage is affine in κ: -(numerator + κ denominator) / 2.
-    numerator = gain * moment - 2.0 * PRECISION_SHRINKAGE * PRIOR_PRECISION * gain
+    numerator = gain * moment - 2.0 * PRECISION_SHRINKAGE * gain
     denominator = 0.5 * gain * np.square(experiment) + 2.0 * PRECISION_SHRINKAGE * gain
     contribution = gain * np.square(instrument)
     features = np.vander(substrate, 4)

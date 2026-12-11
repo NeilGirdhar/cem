@@ -53,10 +53,10 @@ The claim, its arms, and the expected outcomes are in [`sip.md`](sip.md#tested-c
       oscillation.
     - Confirm that the variance witness moves the fixed-mean curve within the budget. The variance
       residual contains the squared mean residual, whose standard deviation is about 6.
-- **Ablation switches.** Allow `damping_weight = 0` in `MismatchSettings`, keeping the default
-  of 1 and rejecting negative and non-finite values. Drop the integral term from the prediction's
-  update with a flag on the experiment's model, so the circuit and the thesis keep a single
-  integral term. In every arm, each witness keeps training on its own loss.
+- **Ablation switches.** Allow `damping_balance = -∞` in `MismatchSettings` (`without_damping`),
+  which keeps the integral weight of 1 and removes the proportional term. Drop the integral term
+  from the prediction's update with a flag on the experiment's model, so the circuit and the thesis
+  keep a single integral term. In every arm, each witness keeps training on its own loss.
 - **Matched runs.** Every arm builds the same modules, including witnesses whose output it
   ignores, so arms with the same seed start from identical parameters and see the same batches.
 - **Effect telemetry.** Measure the effect as the difference between the predictions at the
@@ -73,53 +73,65 @@ The claim, its arms, and the expected outcomes are in [`sip.md`](sip.md#tested-c
     - Variance curves: both runs, with the flat 4.26 reference and the observational curve dashed.
     - Quote the late-training and grid metrics in the text from the JSON.
 
-## Loss weighting
+## Metaparameters
 
-SIP has three meta-parameters, and each is a fixed weight on one loss term:
+SIP's metaparameters are the weights that no principle fixes. Each is a fixed setting today:
 
-| Weight | Symbol | Term it scales | Value | Moves the fixed point? |
+| Where it acts | Metaparameter | Setting | Default | Learned against |
 | --- | --- | --- | --- | --- |
-| Precision shrinkage | ρ | Precision shrinkage loss | 0.025 | Yes, it pulls precision toward one. |
-| Uncertainty weight | none in the thesis, implicitly 1 | Uncertainty loss | 1 | Yes, it pulls the variance down. |
-| Damping weight | `k_prop` | Proportional witness objective | 1 | No, it only shapes how purification gets there. |
+| Emitter credit | Mean shrinkage weight | `Credit.mean_shrinkage` | 1 | A bound on the raw mean's expected square |
+| Emitter credit | Precision shrinkage weight ρ | `Credit.precision_shrinkage` | 0.025 | A band on the raw precision's log |
+| Witnesses | Causal weight | `PurificationSettings.causal_weight` | 2 | The integral witness's share of its norm budget |
+| Witnesses | Integral–damping balance | `PurificationSettings.damping_balance` | 0 | Overshoot, the sign of the two witnesses' product |
+| TD-error circuit | Uncertainty weight | `TDSettings.uncertainty_weight` | 1 | Calibration of the predicted variance |
+| Agent drives | Curiosity weight | `SIPAgentSettings.curiosity_weight` | 1 | Long-run environment reward |
+| Agent drives | Tracking weight | `SIPAgentSettings.tracking_weight` | 1 | Long-run environment reward |
 
-Each weight is relative to the reconstruction loss, whose weight is 1, and to the integral
-objective, whose scale the witness norm bound fixes. Experiments 11 and 14–16 show what the two
-regularizers cost:
+The discount γ stays fixed, since it defines the return. The prior precision is one, environment
+reward has weight one, and the witness norm bound is the mean gain; the causal weight absorbs the
+bound's scale. The two witness objectives get weights $k_c σ(-b)$ and $k_c σ(b)$ for causal weight
+$k_c$ and balance $b$, so the default gives each a weight of 1.
 
-- Precision shrinkage biases precision credit's fixed point toward the prior by about 5%.
-- The uncertainty loss frees a broad, wrong prediction (experiment 16). But it holds the variance
-  at about 0.3 times the return variance (experiment 14) and stalls TD purification (experiment
-  15).
+Each circuit metaparameter learns like the witness multiplier: a signal measured with gradients
+stopped drives it on a slower timescale than the circuit's own parameters, and it stops moving
+where the signal is zero. Running averages are written $\bar{x}$ and the meta learning rate $η$.
 
-A weight that is large while the main loss has no signal and falls to zero once it does would keep
-each regularizer's protection without its bias.
+- **Mean shrinkage weight $λ_μ ≥ 0$.** Constraint $\overline{μ^2} ≤ B_μ$, with $B_μ ≈ 1$. Update
+  $λ_μ ← \max(0, λ_μ + η(\overline{μ^2} - B_μ))$, so the weight is zero while the mean stays
+  inside the bound.
+- **Precision shrinkage weight $ρ ≥ 0$.** Constraint $\overline{|\log κ|} ≤ L$, with $L ≈ \log 10$,
+  wide enough to hold a real goal curvature. Update $ρ ← \max(0, ρ + η(\overline{|\log κ|} - L))$.
+- **Causal weight $k_c$, in log space.** Signal $u$, the integral witness's gain-weighted squared
+  norm over the mean gain. Update $\log k_c ← \log k_c + η(\bar{u} - τ)$ with headroom $τ ≈ 0.5$,
+  so the norm bound never binds and purification is never starved.
+- **Balance $b$.** Signal $c$, the cosine between the gain-weighted integral witness and the
+  proportional witness. A negative cosine means overshoot. Update $b ← b - η(\bar{c} + ε_b)$,
+  clipped to $[-4, 4]$; the small drift $ε_b$ favours the integral side when nothing oscillates.
+- **Uncertainty weight $ω ≥ 0$.** Calibration ratio
+  $r = \overline{(μ_\text{boot} - μ)^2 + σ^2_\text{boot}} / \overline{σ^2}$, about 1 when
+  calibrated and about $γ^2$ in the variance trap. Update $ω ← \max(0, ω - η(\log r + ε_ω))$, so
+  ω grows while the prediction is too broad and decays to zero once it is calibrated.
+- **Curiosity and tracking weights, in log space.** Emitter credit on environment reward: perturb
+  the log weight by $ε \sim \mathcal{N}(0, s^2)$ for a period and ascend
+  $\overline{ε A_\text{env}} / s^2$, where $A_\text{env}$ is the environment-reward part of the
+  critic's advantage. This needs a credit horizon as long as the learning effects the drives
+  cause.
 
-The machinery for adaptive loss balancing already exists in git history. It was added in
-`6af882f`, `4929af2`, `946c5de`, `b99e4b8`, and `0a5b26f`, and removed in `0e01346` and
-`75a3683`. It consisted of:
+Steps:
 
-- named loss gradients routed per parameter group in the shared trainer;
-- MTAdam over the mismatch prediction maps' reconstruction and confounding losses;
-- MTAdam over the TD prediction map's reconstruction, confounding, and uncertainty losses.
-
-One step replaces all three weights:
-
-- [ ] Replace the three fixed weights with adaptive balancing.
-    - Restore the balancing machinery.
-    - Split the proportional objective out of the confounding objective so that it can be balanced
-      on its own.
-    - Balance the curvature and shrinkage cotangents. These are credit cotangents, not trainer
-      losses, so check whether the restored routing reaches them or they need their own balancer.
-    - Rerun experiments 6, 11, and 14–16 against the current fixed weights. Check four things:
-        - Precision stays calibrated where experiments identify curvature and stays bounded where
-          they do not.
-        - Experiment 16's prediction still escapes the variance trap.
-        - Experiment 14's variance approaches the return variance.
-        - Experiment 15's purification reaches the causal slope.
-    - Then test the change while the observation map learns.
-    - If balancing wins, update the thesis. It currently has the prediction maps descend the
-      unweighted sum of their losses.
+- [x] Expose each metaparameter as a fixed setting whose default reproduces the previous
+  behaviour.
+- [ ] Add a `MetaParameter` subclass of `LearnableParameter`, with a `MultiplierParameter`
+  subclass for the nonnegative ones that the witness multiplier joins, and route both to SGD at a
+  meta learning rate.
+- [ ] Learn the uncertainty weight; check experiments 14–16 (the variance reaches the return
+  variance, purification reaches the causal slope, and the prediction still escapes the trap).
+- [ ] Learn the causal weight; check experiment 15's stall.
+- [ ] Learn the balance; check experiment 6's damping arms.
+- [ ] Learn the shrinkage weights; check experiment 11.
+- [ ] Learn the curiosity and tracking weights in the full agent.
+- [ ] Update the thesis: the causal weight and balance replace `DampingWeight`, the prior precision
+  is one, and each metaparameter's meta-loss.
 
 ## Tests
 

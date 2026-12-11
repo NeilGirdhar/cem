@@ -130,6 +130,7 @@ def test_proportional_witness_objective_pushes_residuals_by_the_witness() -> Non
 def test_witness_objectives_combine_and_route_gradients() -> None:
     """The prediction sees both witnesses fixed; each witness sees the residuals fixed."""
     proportional = 0.5 * _WITNESS
+    integral_weight = jnp.asarray(1.5)
     damping_weight = jnp.asarray(2.0)
 
     def objectives(
@@ -141,20 +142,22 @@ def test_witness_objectives_combine_and_route_gradients() -> None:
             proportional_witness=proportional,
             gain=_GAIN,
             multiplier=jnp.asarray(0.0),
+            integral_weight=integral_weight,
             damping_weight=damping_weight,
         )
 
     result = objectives(_RESIDUALS, _WITNESS, proportional)
     assert jnp.isclose(
         result.confounding_objective,
-        integral_witness_objective(_RESIDUALS, _WITNESS, _GAIN)
+        integral_weight * integral_witness_objective(_RESIDUALS, _WITNESS, _GAIN)
         + damping_weight * proportional_witness_objective(_RESIDUALS, proportional, _GAIN),
     )
     confounding_gradients = jax.grad(
         lambda *args: objectives(*args).confounding_objective, argnums=(0, 1, 2)
     )(_RESIDUALS, _WITNESS, proportional)
     assert jnp.allclose(
-        confounding_gradients[0], _GAIN[:, None] * (_WITNESS + damping_weight * proportional)
+        confounding_gradients[0],
+        _GAIN[:, None] * (integral_weight * _WITNESS + damping_weight * proportional),
     )
     assert jnp.allclose(confounding_gradients[1], 0.0)
     assert jnp.allclose(confounding_gradients[2], 0.0)

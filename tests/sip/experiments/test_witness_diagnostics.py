@@ -62,7 +62,7 @@ def _purification_model(*, purify: bool, integral: bool) -> PurificationModel:
     return PurificationModel.create(
         1,
         purify=purify,
-        mismatch_settings=MismatchSettings(damping_weight=0.0),
+        mismatch_settings=MismatchSettings().without_damping(),
         streams=create_streams({"parameters": jr.key(1)}),
         integral=integral,
     )

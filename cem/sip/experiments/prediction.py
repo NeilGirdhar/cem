@@ -841,13 +841,15 @@ class FixedMeanVarianceModel(Model):
             integral, proportional = self.witnesses.infer(
                 observation.predictor.instrument, streams=streams, inference=inference
             )
+            integral_weight, damping_weight = self.witnesses.objective_weights()
             objectives = witness_objectives(
                 _VARIANCE_ONLY * witness_residuals(target, prediction),
                 integral_witness=_VARIANCE_ONLY * integral,
                 proportional_witness=_VARIANCE_ONLY * proportional,
                 gain=None,
                 multiplier=self.witnesses.multiplier.value,
-                damping_weight=self.witnesses.damping_weight.value,
+                integral_weight=integral_weight,
+                damping_weight=damping_weight,
             )
             loss += objectives.loss
         return ModelResult(
@@ -1056,7 +1058,7 @@ def _damping_variants(solver: PurificationSolver) -> list[Variant]:
     return [
         Variant(
             label=INTEGRAL_ONLY,
-            solver=replace(solver, mismatch_settings=replace(settings, damping_weight=0.0)),
+            solver=replace(solver, mismatch_settings=settings.without_damping()),
         ),
         Variant(label=PROPORTIONAL_ONLY, solver=replace(solver, integral=False)),
         Variant(label=INTEGRAL_AND_PROPORTIONAL, solver=solver),

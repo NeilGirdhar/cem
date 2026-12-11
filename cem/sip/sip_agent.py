@@ -9,8 +9,9 @@ import equinox as eqx
 import jax.numpy as jnp
 import jax.random as jr
 from efax import NormalNP, NormalPP, parameter_concat
-from tjax import KeyArray, RngStream
+from tjax import JaxRealArray, KeyArray, RngStream
 
+from cem.framework.graph import FixedParameter
 from cem.sip.features import SIPFeatureOutputs
 from cem.sip.intentions import Intentions
 from cem.sip.losses import SIPLossOutputs
@@ -31,12 +32,15 @@ class SIPAgentOutputs(SIPLossOutputs):
 class SIPAgent(eqx.Module):
     """Interpret observations and choose actions that seek higher expected reward.
 
-    See `causal-agent-arch-figure` in the thesis.
+    The curiosity and tracking weights scale the intrinsic reward channels (see
+    `SIPAgentSettings`). See `causal-agent-arch-figure` in the thesis.
     """
 
     sensations: Sensations
     intentions: Intentions
     reward_critic: RewardCritic
+    curiosity_weight: FixedParameter[JaxRealArray]  # scalar
+    tracking_weight: FixedParameter[JaxRealArray]  # scalar
 
     @classmethod
     def create(
@@ -102,6 +106,12 @@ class SIPAgent(eqx.Module):
             sensations=sensations,
             intentions=intentions,
             reward_critic=reward_critic,
+            curiosity_weight=FixedParameter(
+                jnp.asarray(agent_settings.curiosity_weight, dtype=jnp.float64)
+            ),
+            tracking_weight=FixedParameter(
+                jnp.asarray(agent_settings.tracking_weight, dtype=jnp.float64)
+            ),
         )
 
     def step(
@@ -167,11 +177,15 @@ class SIPAgent(eqx.Module):
         diffuse = parameter_concat([out.message.observation for out in feature_outputs])
         prospect_observation_content = [diffuse] * len(self.reward_critic.prospect_features)
         prospect_predictors = [out.message for out in feature_outputs]
-        # Each sensation contributes its confounding objective as curiosity and its negated
-        # reconstruction loss as tracking, so tracking rewards predictable sensation. Both enter
-        # the reward observation with unit precision.
-        curiosity = jnp.stack([out.confounding_objective for out in sensation_outputs])
-        tracking = -jnp.stack([out.reconstruction_loss for out in sensation_outputs])
+        # Each sensation contributes its weighted confounding objective as curiosity and its
+        # weighted, negated reconstruction loss as tracking, so tracking rewards predictable
+        # sensation. Both enter the reward observation with unit precision.
+        curiosity = self.curiosity_weight.value * jnp.stack(
+            [out.confounding_objective for out in sensation_outputs]
+        )
+        tracking = -self.tracking_weight.value * jnp.stack(
+            [out.reconstruction_loss for out in sensation_outputs]
+        )
         intrinsic_precision = jnp.ones_like(curiosity)
         reward_observation = parameter_concat(
             [

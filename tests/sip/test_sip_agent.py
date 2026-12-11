@@ -32,11 +32,15 @@ ENV_ACT = 2
 INTERIOR = (3,)
 
 
-def _agent(streams: Mapping[str, RngStream]) -> SIPAgent:
+def _agent(
+    streams: Mapping[str, RngStream], *, curiosity_weight: float = 1.0, tracking_weight: float = 1.0
+) -> SIPAgent:
     return SIPAgent.create(
         SIPAgentSettings(
             environment=EnvironmentFeatures(observation_features=ENV_OBS, action_features=ENV_ACT),
             level_sizes=INTERIOR,
+            curiosity_weight=curiosity_weight,
+            tracking_weight=tracking_weight,
         ),
         streams=streams,
     )
@@ -81,8 +85,9 @@ def test_sip_agent_settings_reach_their_circuits(streams: Mapping[str, RngStream
         witnesses = mismatch.witnesses
         assert witnesses.integral_map.perceptron.layers[0].bias.value.shape == (7,)
         assert witnesses.proportional_map.perceptron.layers[0].bias.value.shape == (6,)
+        assert jnp.isclose(witnesses.causal_weight.value, settings.mismatch_settings.causal_weight)
         assert jnp.isclose(
-            witnesses.damping_weight.value, settings.mismatch_settings.damping_weight
+            witnesses.damping_balance.value, settings.mismatch_settings.damping_balance
         )
         prediction_weight = mismatch.prediction_map.layers[0].weight
         assert isinstance(prediction_weight, LearnableParameter)
@@ -95,7 +100,8 @@ def test_sip_agent_settings_reach_their_circuits(streams: Mapping[str, RngStream
     td_witnesses = td_error.witnesses
     assert td_witnesses.integral_map.perceptron.layers[0].bias.value.shape == (8,)
     assert td_witnesses.proportional_map.perceptron.layers[0].bias.value.shape == (4,)
-    assert jnp.isclose(td_witnesses.damping_weight.value, settings.td_settings.damping_weight)
+    assert jnp.isclose(td_witnesses.causal_weight.value, settings.td_settings.causal_weight)
+    assert jnp.isclose(td_witnesses.damping_balance.value, settings.td_settings.damping_balance)
     assert td_error.prediction_map.layers[-1].bias.value.shape == (6,)
     assert td_error.prediction_map.input_pool.dummy_mean.value.shape == (12,)
     td_prediction_weight = td_error.prediction_map.layers[0].weight
@@ -143,8 +149,9 @@ def test_sip_agent_step_returns_action_at_bottom_intention(
 def test_tracking_rewards_low_reconstruction_loss(
     streams: Mapping[str, RngStream], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The reward observation ends with curiosity and the negated reconstruction losses."""
-    agent = _agent(streams)
+    """The reward observation ends with weighted curiosity and negated reconstruction losses."""
+    curiosity_weight, tracking_weight = 0.5, 2.0
+    agent = _agent(streams, curiosity_weight=curiosity_weight, tracking_weight=tracking_weight)
     captured: list[NormalNP] = []
     original_step = RewardCritic.step
 
@@ -186,8 +193,8 @@ def test_tracking_rewards_low_reconstruction_loss(
     rewards = captured[0].mean()
     curiosity = jnp.stack([out.confounding_objective for out in outputs.sensations])
     reconstruction = jnp.stack([out.reconstruction_loss for out in outputs.sensations])
-    assert jnp.allclose(rewards[-2 * n_levels : -n_levels], curiosity)
-    assert jnp.allclose(rewards[-n_levels:], -reconstruction)
+    assert jnp.allclose(rewards[-2 * n_levels : -n_levels], curiosity_weight * curiosity)
+    assert jnp.allclose(rewards[-n_levels:], -tracking_weight * reconstruction)
 
 
 def test_sip_agent_step_produces_one_output_per_level(
