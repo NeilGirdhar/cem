@@ -72,6 +72,7 @@ class ReturnMomentsModel(TDTrajectoryModel):
             predictor_features=scenario.states,
             discount=scenario.discount,
             td_settings=td_settings,
+            causal_gain=1.0,
             streams=streams,
         )
         return ReturnMomentsModel(

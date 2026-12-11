@@ -45,6 +45,7 @@ class RewardCritic(eqx.Module):
         reward_features: int = 1,
         discount: float,
         td_settings: TDSettings,
+        causal_gain: float,
         streams: Mapping[str, RngStream],
     ) -> RewardCritic:
         """Build `len(prospect_sizes)` prospects plus one TD feature.
@@ -82,6 +83,7 @@ class RewardCritic(eqx.Module):
             predictor_features=sum(prospect_sizes),
             discount=discount,
             td_settings=td_settings,
+            causal_gain=causal_gain,
             streams=streams,
         )
         return RewardCritic(prospect_features=prospects, td_feature=td_feature)

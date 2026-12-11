@@ -52,7 +52,6 @@ from cem.sip.witness import (
     Witnesses,
     integral_witness_objective,
     proportional_witness_objective,
-    witness_objectives,
     witness_residuals,
 )
 
@@ -123,6 +122,7 @@ class PurificationModel(Model):
             predictor_features=n_parents,
             gain_features=0,
             mismatch_settings=mismatch_settings,
+            causal_gain=1.0,
             streams=streams,
         )
         return PurificationModel(mismatch, purify=purify, integral=integral, damping=damping)
@@ -836,6 +836,7 @@ class FixedMeanVarianceModel(Model):
                 1,
                 instrument_features=1,
                 settings=mismatch_settings,
+                causal_gain=1.0,
                 streams=streams,
             ),
             effect=effect,
@@ -866,15 +867,11 @@ class FixedMeanVarianceModel(Model):
             integral, proportional = self.witnesses.infer(
                 observation.predictor.instrument, streams=streams, inference=inference
             )
-            integral_weight, damping_weight = self.witnesses.objective_weights()
-            objectives = witness_objectives(
+            objectives = self.witnesses.score(
                 _VARIANCE_ONLY * witness_residuals(target, prediction),
                 integral_witness=_VARIANCE_ONLY * integral,
                 proportional_witness=_VARIANCE_ONLY * proportional,
                 gain=None,
-                multiplier=self.witnesses.multiplier.value,
-                integral_weight=integral_weight,
-                damping_weight=damping_weight,
             )
             loss += objectives.loss
         return ModelResult(
@@ -1236,6 +1233,7 @@ class EndogenousGainModel(Model):
                 predictor_features=1,
                 gain_features=1,
                 mismatch_settings=mismatch_settings,
+                causal_gain=1.0,
                 streams=streams,
             )
         )

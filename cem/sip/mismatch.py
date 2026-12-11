@@ -61,6 +61,7 @@ class Mismatch(eqx.Module):
         predictor_features: int,
         gain_features: int,
         mismatch_settings: MismatchSettings,
+        causal_gain: float,
         streams: Mapping[str, RngStream],
     ) -> Mismatch:
         return Mismatch(
@@ -74,6 +75,7 @@ class Mismatch(eqx.Module):
                 n,
                 instrument_features=predictor_features + gain_features,
                 settings=mismatch_settings,
+                causal_gain=causal_gain,
                 streams=streams,
             ),
         )

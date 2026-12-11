@@ -14,12 +14,7 @@ from cem.sip.losses import SIPLossOutputs
 from cem.sip.messages import InstrumentedMessage, variance_from_precision
 from cem.sip.parameters import MetaParameter, multiplier_parameter
 from cem.sip.settings import TDSettings
-from cem.sip.witness import (
-    Witnesses,
-    WitnessObjectives,
-    witness_objectives,
-    witness_residuals,
-)
+from cem.sip.witness import Witnesses, WitnessObjectives, witness_residuals
 
 
 class TDErrorOutputs(SIPLossOutputs):
@@ -80,6 +75,7 @@ class TDError(eqx.Module):
         predictor_features: int,
         discount: float,
         td_settings: TDSettings,
+        causal_gain: float,
         streams: Mapping[str, RngStream],
     ) -> TDError:
         return TDError(
@@ -93,6 +89,7 @@ class TDError(eqx.Module):
                 n,
                 instrument_features=predictor_features,
                 settings=td_settings,
+                causal_gain=causal_gain,
                 streams=streams,
             ),
             discount=FixedParameter(jnp.asarray(discount, dtype=jnp.float64)),
@@ -127,18 +124,14 @@ class TDError(eqx.Module):
         integral, proportional = self.witnesses.infer(
             delayed.instrument, streams=streams, inference=inference
         )
-        integral_weight, damping_weight = self.witnesses.objective_weights()
 
         def score(prediction: NormalVP) -> tuple[JaxRealArray, WitnessObjectives]:
             """Return the reconstruction loss and witness objectives of a delayed prediction."""
-            objectives = witness_objectives(
+            objectives = self.witnesses.score(
                 witness_residuals(moments.bootstrap, prediction),
                 integral_witness=integral,
                 proportional_witness=proportional,
                 gain=None,
-                multiplier=self.witnesses.multiplier.value,
-                integral_weight=integral_weight,
-                damping_weight=damping_weight,
             )
             return jnp.sum(moments.bootstrap.cross_entropy(prediction)), objectives
 

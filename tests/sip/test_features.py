@@ -49,6 +49,7 @@ def _sip_feature(
         sizes,
         controllable=controllable,
         mismatch_settings=MISMATCH_SETTINGS,
+        causal_gain=1.0,
         streams=streams,
     )
 
@@ -76,6 +77,7 @@ def _td_feature(n: int, streams: Mapping[str, RngStream], *, discount: float = 1
         predictor_features=2,
         discount=discount,
         td_settings=TDSettings(),
+        causal_gain=1.0,
         streams=streams,
     )
 
@@ -246,6 +248,7 @@ def _recruiter_feature(n: int, streams: Mapping[str, RngStream]) -> RecruiterFea
         observation_content_features=1,
         predictor_features=2,
         mismatch_settings=MISMATCH_SETTINGS,
+        causal_gain=1.0,
         streams=streams,
     )
 
@@ -334,7 +337,11 @@ def test_recruiter_feature_step_runs_without_gain(
 
 def _sensation_input(n: int, streams: Mapping[str, RngStream]) -> SensationInputFeature:
     return SensationInputFeature.create(
-        n, predictor_features=2, mismatch_settings=MISMATCH_SETTINGS, streams=streams
+        n,
+        predictor_features=2,
+        mismatch_settings=MISMATCH_SETTINGS,
+        causal_gain=1.0,
+        streams=streams,
     )
 
 

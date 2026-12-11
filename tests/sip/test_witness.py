@@ -11,7 +11,9 @@ from tjax import JaxRealArray, RngStream
 from cem.framework.graph import DisModel, Model
 from cem.sip import IntegralWitnessMap, ProportionalWitnessMap, SIPModel
 from cem.sip.parameters import WitnessMultiplierParameter
+from cem.sip.settings import PurificationSettings
 from cem.sip.witness import (
+    Witnesses,
     WitnessObjectives,
     integral_witness_objective,
     proportional_witness_objective,
@@ -228,3 +230,20 @@ def test_witness_residuals_subtract_prediction_from_target() -> None:
     assert jnp.allclose(
         witness_residuals(target, prediction), jnp.asarray([[-0.5, 0.0], [1.0, 0.5]])
     )
+
+
+@pytest.mark.parametrize("balance", [-1.5, 0.0, 2.0])
+def test_objective_weights_have_the_gain_as_geometric_mean_and_the_balance_as_log_ratio(
+    streams: Mapping[str, RngStream], balance: float
+) -> None:
+    gain = 1.5
+    witnesses = Witnesses.create(
+        _N,
+        instrument_features=_FEATURES,
+        settings=PurificationSettings(damping_balance=balance),
+        causal_gain=gain,
+        streams=streams,
+    )
+    integral_weight, damping_weight = witnesses.objective_weights()
+    assert jnp.sqrt(integral_weight * damping_weight) == pytest.approx(gain)
+    assert jnp.log(damping_weight / integral_weight) == pytest.approx(balance)

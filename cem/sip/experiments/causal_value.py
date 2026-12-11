@@ -75,6 +75,7 @@ class CausalValueModel(TDTrajectoryModel):
             predictor_features=1,
             discount=scenario.discount,
             td_settings=td_settings,
+            causal_gain=1.0,
             streams=streams,
         )
         return CausalValueModel(

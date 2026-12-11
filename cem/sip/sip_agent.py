@@ -84,12 +84,14 @@ class SIPAgent(eqx.Module):
             # Each sensation receives the previous message from the matching intention.
             predictor_features=list(intention_sizes),
             mismatch_settings=agent_settings.mismatch_settings,
+            causal_gain=agent_settings.causal_gain,
             streams=streams,
         )
         intentions = Intentions.create(
             intention_sizes,
             readout_features=sensation_sizes,
             mismatch_settings=agent_settings.mismatch_settings,
+            causal_gain=agent_settings.causal_gain,
             streams=streams,
         )
         reward_critic = RewardCritic.create(
@@ -101,6 +103,7 @@ class SIPAgent(eqx.Module):
             reward_features=reward_features,
             discount=agent_settings.discount,
             td_settings=agent_settings.td_settings,
+            causal_gain=agent_settings.causal_gain,
             streams=streams,
         )
         return SIPAgent(

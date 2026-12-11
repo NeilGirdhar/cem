@@ -12,23 +12,11 @@ from cem.sip import (
 )
 
 _SETTINGS = (MismatchSettings, TDSettings)
-_DEFAULT_CAUSAL_WEIGHT = 2.0
 
 
 @pytest.mark.parametrize("settings", _SETTINGS)
-def test_default_witness_weights_are_one_each(settings: type[PurificationSettings]) -> None:
-    default = settings()
-    assert default.causal_weight == _DEFAULT_CAUSAL_WEIGHT
-    assert default.damping_balance == 0.0
-
-
-@pytest.mark.parametrize("settings", _SETTINGS)
-@pytest.mark.parametrize("causal_weight", [0.0, 2e3, math.inf, math.nan])
-def test_causal_weight_rejects_values_outside_its_bounds(
-    settings: type[PurificationSettings], causal_weight: float
-) -> None:
-    with pytest.raises(ValueError, match="causal_weight"):
-        settings(causal_weight=causal_weight)
+def test_default_damping_balance_is_neutral(settings: type[PurificationSettings]) -> None:
+    assert settings().damping_balance == 0.0
 
 
 @pytest.mark.parametrize("settings", _SETTINGS)
@@ -64,3 +52,10 @@ def test_discount_rejects_values_outside_the_unit_interval(discount: float) -> N
     environment = EnvironmentFeatures(observation_features=1, action_features=1)
     with pytest.raises(ValueError, match="discount"):
         replace(SIPAgentSettings(environment=environment, level_sizes=()), discount=discount)
+
+
+@pytest.mark.parametrize("causal_gain", [0.0, -1.0, math.inf, math.nan])
+def test_causal_gain_must_be_positive_and_finite(causal_gain: float) -> None:
+    environment = EnvironmentFeatures(observation_features=1, action_features=1)
+    with pytest.raises(ValueError, match="causal_gain"):
+        replace(SIPAgentSettings(environment=environment, level_sizes=()), causal_gain=causal_gain)

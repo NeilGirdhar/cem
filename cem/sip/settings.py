@@ -1,5 +1,6 @@
 """Construction settings for a SIP agent and its circuits."""
 
+import math
 from dataclasses import dataclass, field
 
 from cem.sip.parameters import MAXIMUM_BALANCE, MAXIMUM_WEIGHT, MINIMUM_WEIGHT
@@ -16,22 +17,20 @@ def _check_range(name: str, value: float, lower: float, upper: float) -> None:
 class PurificationSettings:
     """Hidden-layer widths for a prediction map and its witnesses, and the witness weights.
 
-    The causal weight scales the confounding objective, and the damping balance divides it between
-    the integral and proportional objectives: the integral objective gets the causal weight times
-    σ(-b) and the proportional objective the causal weight times σ(b), where b is the balance. So b
-    is the log ratio of the proportional weight to the integral weight, and the two weights sum to
-    the causal weight. Both are metaparameters, so each must start within its bounds. See
+    The damping balance b divides the confounding objective between the integral and proportional
+    objectives: for causal gain g (see `SIPAgentSettings`), the integral objective gets weight
+    g exp(-b / 2) and the proportional objective g exp(b / 2). So b is the log ratio of the
+    proportional weight to the integral weight, and the gain is the two weights' geometric mean.
+    The balance is a metaparameter, so it must start within its bounds. See
     `sip-prediction-purification` in the thesis.
     """
 
     prediction_hidden_features: int | tuple[int, ...] = ()
     integral_witness_hidden_features: int | tuple[int, ...] = ()
     proportional_witness_hidden_features: int | tuple[int, ...] = ()
-    causal_weight: float = 2.0
     damping_balance: float = 0.0
 
     def __post_init__(self) -> None:
-        _check_range("causal_weight", self.causal_weight, MINIMUM_WEIGHT, MAXIMUM_WEIGHT)
         _check_range("damping_balance", self.damping_balance, -MAXIMUM_BALANCE, MAXIMUM_BALANCE)
 
 
@@ -69,13 +68,22 @@ class EnvironmentFeatures:
 
 @dataclass(frozen=True, kw_only=True)
 class SIPAgentSettings:
-    """Environment and feature widths, circuit settings, discount, and drive weights for an agent.
+    """Environment and feature widths, circuit settings, discount, causal gain, and drive weights.
 
     The discount defines the return that the reward critic predicts, so it is fixed by the task
-    rather than learned. The curiosity and tracking weights scale each sensation's curiosity and
-    tracking values where they enter the reward observation, relative to environment reward, whose
-    weight is one. So each weight scales its drive's share of both the critic's prediction and the
-    intention goal.
+    rather than learned.
+
+    The causal gain is how strongly every circuit's prediction responds to the confounding its
+    witnesses detect: each witness objective's weight at a neutral damping balance. Any positive
+    gain drives the prediction to the same causal answer, since the integral witness accumulates
+    until the instrument-predictable residual is gone, so the gain sets only how fast it gets
+    there. Like a learning rate, too small a gain leaves purification unfinished within a training
+    budget, and too large a gain makes the correction overshoot and oscillate. At one, a unit of
+    detected confounding pushes the prediction as hard as a unit of reconstruction error.
+
+    The curiosity and tracking weights scale each sensation's curiosity and tracking values where
+    they enter the reward observation, relative to environment reward, whose weight is one. So each
+    weight scales its drive's share of both the critic's prediction and the intention goal.
     """
 
     environment: EnvironmentFeatures
@@ -84,10 +92,14 @@ class SIPAgentSettings:
     mismatch_settings: MismatchSettings = field(default_factory=MismatchSettings)
     td_settings: TDSettings = field(default_factory=TDSettings)
     discount: float = 1.0
+    causal_gain: float = 1.0
     curiosity_weight: float = 1.0
     tracking_weight: float = 1.0
 
     def __post_init__(self) -> None:
         _check_range("discount", self.discount, 0.0, 1.0)
+        if not 0.0 < self.causal_gain < math.inf:
+            msg = "causal_gain must be positive and finite"
+            raise ValueError(msg)
         _check_range("curiosity_weight", self.curiosity_weight, MINIMUM_WEIGHT, MAXIMUM_WEIGHT)
         _check_range("tracking_weight", self.tracking_weight, MINIMUM_WEIGHT, MAXIMUM_WEIGHT)

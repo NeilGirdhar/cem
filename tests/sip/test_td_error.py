@@ -28,6 +28,7 @@ def _td_error(n: int, streams: Mapping[str, RngStream], *, discount: float = 1.0
         predictor_features=2,
         discount=discount,
         td_settings=TDSettings(),
+        causal_gain=1.0,
         streams=streams,
     )
 
@@ -161,6 +162,7 @@ def test_uncertainty_weight_scales_uncertainty_loss(
         predictor_features=2,
         discount=1.0,
         td_settings=TDSettings(uncertainty_weight=uncertainty_weight),
+        causal_gain=1.0,
         streams=streams,
     )
     _, out = td.step(**_inputs(2), state=eqx.nn.State(td), streams=streams, inference=True)

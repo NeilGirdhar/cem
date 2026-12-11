@@ -57,6 +57,7 @@ class SIPFeature(eqx.Module):
         *,
         controllable: bool,
         mismatch_settings: MismatchSettings,
+        causal_gain: float,
         streams: Mapping[str, RngStream],
     ) -> Self:
         """Build an identification feature with separate widths for its three parent inputs.
@@ -77,6 +78,7 @@ class SIPFeature(eqx.Module):
             predictor_features=sizes.predictor,
             gain_features=sizes.gain,
             mismatch_settings=mismatch_settings,
+            causal_gain=causal_gain,
             streams=streams,
         )
         return cls(
@@ -208,6 +210,7 @@ class SensationInputFeature(eqx.Module):
         predictor_features: int,
         gain_features: int = 0,
         mismatch_settings: MismatchSettings,
+        causal_gain: float,
         streams: Mapping[str, RngStream],
     ) -> SensationInputFeature:
         return SensationInputFeature(
@@ -219,6 +222,7 @@ class SensationInputFeature(eqx.Module):
                 predictor_features=predictor_features,
                 gain_features=gain_features,
                 mismatch_settings=mismatch_settings,
+                causal_gain=causal_gain,
                 streams=streams,
             ),
             last_message_index=eqx.nn.StateIndex(InstrumentedMessage.initial(n)),
@@ -278,6 +282,7 @@ class RecruiterFeature(eqx.Module):
         observation_content_features: int,
         predictor_features: int,
         mismatch_settings: MismatchSettings,
+        causal_gain: float,
         streams: Mapping[str, RngStream],
     ) -> RecruiterFeature:
         sizes = SIPFeatureSizes(
@@ -291,6 +296,7 @@ class RecruiterFeature(eqx.Module):
                 sizes,
                 controllable=True,
                 mismatch_settings=mismatch_settings,
+                causal_gain=causal_gain,
                 streams=streams,
             )
         )
@@ -428,6 +434,7 @@ class TDFeature(eqx.Module):
         predictor_features: int,
         discount: float,
         td_settings: TDSettings,
+        causal_gain: float,
         streams: Mapping[str, RngStream],
     ) -> TDFeature:
         return TDFeature(
@@ -436,6 +443,7 @@ class TDFeature(eqx.Module):
                 predictor_features=predictor_features,
                 discount=discount,
                 td_settings=td_settings,
+                causal_gain=causal_gain,
                 streams=streams,
             ),
             last_advantage_index=eqx.nn.StateIndex(jnp.zeros(n, dtype=jnp.float64)),

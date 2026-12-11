@@ -22,6 +22,7 @@ def test_intentions_create_sizes_readouts_demands_and_predictors(
         sizes,
         readout_features=readout_features,
         mismatch_settings=MISMATCH_SETTINGS,
+        causal_gain=1.0,
         streams=streams,
     )
     assert len(intentions.features) == len(sizes)
@@ -44,6 +45,7 @@ def test_intentions_infer_returns_one_output_per_layer(
         sizes,
         readout_features=[2, 2],
         mismatch_settings=MISMATCH_SETTINGS,
+        causal_gain=1.0,
         streams=streams,
     )
     state = eqx.nn.State(intentions)
@@ -70,6 +72,7 @@ def test_intentions_infer_uses_previous_lower_message_and_current_upper_mismatch
         sizes,
         readout_features=[2, 2],
         mismatch_settings=MISMATCH_SETTINGS,
+        causal_gain=1.0,
         streams=streams,
     )
     key = jr.key(0)
@@ -138,6 +141,7 @@ def test_intentions_action_is_bottom_layer_observation(
         sizes,
         readout_features=[2, 2],
         mismatch_settings=MISMATCH_SETTINGS,
+        causal_gain=1.0,
         streams=streams,
     )
     state = eqx.nn.State(intentions)

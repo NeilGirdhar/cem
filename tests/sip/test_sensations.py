@@ -23,6 +23,7 @@ def test_sensations_create_input_feature_has_no_observation_map(
         [3, 2, 4],
         predictor_features=[2, 2, 2],
         mismatch_settings=MISMATCH_SETTINGS,
+        causal_gain=1.0,
         streams=streams,
     )
     assert not hasattr(sensations.input_feature, "observation_map")
@@ -38,6 +39,7 @@ def test_sensations_create_interior_content_sizes_follow_mismatch_cascade(
         sizes,
         predictor_features=[2, 2, 2],
         mismatch_settings=MISMATCH_SETTINGS,
+        causal_gain=1.0,
         streams=streams,
     )
     assert len(sensations.interior_features) == len(sizes) - 1
@@ -54,6 +56,7 @@ def test_sensations_infer_returns_one_output_per_layer(
         sizes,
         predictor_features=[1, 1],
         mismatch_settings=MISMATCH_SETTINGS,
+        causal_gain=1.0,
         streams=streams,
     )
     state = eqx.nn.State(sensations)
@@ -80,6 +83,7 @@ def test_sensations_input_feature_passes_observation_through_unchanged(
         sizes,
         predictor_features=[1],
         mismatch_settings=MISMATCH_SETTINGS,
+        causal_gain=1.0,
         streams=streams,
     )
     env_observation = _message(jnp.asarray([0.1, 0.2, 0.3, 0.4]), jnp.ones(sizes[0]))
@@ -111,6 +115,7 @@ def test_sensations_infer_feeds_dissonance_from_below(
         sizes,
         predictor_features=[1, 1],
         mismatch_settings=MISMATCH_SETTINGS,
+        causal_gain=1.0,
         streams=streams,
     )
     key = jr.key(0)
@@ -172,6 +177,7 @@ def test_sensations_carry_own_dissonance_one_step(
         sizes,
         predictor_features=[1, 1],
         mismatch_settings=MISMATCH_SETTINGS,
+        causal_gain=1.0,
         streams=streams,
     )
     predictors = [_predictors(1), _predictors(1)]

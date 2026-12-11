@@ -28,6 +28,7 @@ class Intentions(ExplanatoryCoupling):
         *,
         readout_features: Sequence[int],
         mismatch_settings: MismatchSettings,
+        causal_gain: float,
         streams: Mapping[str, RngStream],
     ) -> Intentions:
         """Build a top-down intention stack from per-layer sizes.
@@ -59,6 +60,7 @@ class Intentions(ExplanatoryCoupling):
                     feature_sizes,
                     controllable=True,
                     mismatch_settings=mismatch_settings,
+                    causal_gain=causal_gain,
                     streams=streams,
                 )
             )

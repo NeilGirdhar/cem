@@ -91,10 +91,12 @@ agent derives connection widths from the environment and feature widths.
 
 The credit circuits need no settings: each goal credits the emission one step before it. Mismatch
 and TD settings select the prediction, integral witness, and proportional witness hidden widths,
-and the starting causal weight and damping balance. The TD settings also give the starting
-uncertainty weight and whether it adapts. The agent settings give the discount and the starting
-curiosity and tracking weights. By default, the maps have no hidden layers, the causal weight is
-two, the balance zero, and the discount and the other weights one.
+and the starting damping balance. The TD settings also give the starting uncertainty weight and
+whether it adapts. The agent settings give the discount, the causal gain, and the starting
+curiosity and tracking weights. The causal gain is how strongly every prediction responds to the
+confounding its witnesses detect; it sets how fast purification proceeds, not where it ends. By
+default, the maps have no hidden layers, the balance is zero, and the discount, causal gain, and
+other weights are one.
 
 ## Target code layout
 
@@ -178,7 +180,7 @@ full configuration and writes chart JSON.
    - **Damping.** Train three purification arms that differ only in the prediction's update:
      - integral only (no damping term);
      - proportional only (no integral term);
-     - both (`causal_weight = 2`, `damping_balance = 0`, so each term has weight 1).
+     - both (causal gain 1 and `damping_balance = 0`, so each term has weight 1).
 
      Plot each seed's signed effect estimate over training, without averaging across seeds, and
      mark the true effect of 1.5. Over the last quarter of training, report each seed's bias,

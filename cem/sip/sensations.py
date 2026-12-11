@@ -39,6 +39,7 @@ class Sensations(ExplanatoryCoupling):
         *,
         predictor_features: Sequence[int],
         mismatch_settings: MismatchSettings,
+        causal_gain: float,
         streams: Mapping[str, RngStream],
     ) -> Sensations:
         """Build a bottom-up sensation stack from per-layer sizes.
@@ -63,6 +64,7 @@ class Sensations(ExplanatoryCoupling):
             sizes[0],
             predictor_features=effective_predictor_features[0],
             mismatch_settings=mismatch_settings,
+            causal_gain=causal_gain,
             streams=streams,
         )
         interior: list[SensationFeature] = []
@@ -78,6 +80,7 @@ class Sensations(ExplanatoryCoupling):
                     feature_sizes,
                     controllable=False,
                     mismatch_settings=mismatch_settings,
+                    causal_gain=causal_gain,
                     streams=streams,
                 )
             )

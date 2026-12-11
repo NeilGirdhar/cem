@@ -9,15 +9,10 @@ import jax.numpy as jnp
 from efax import NormalNP, NormalVP
 from tjax import JaxRealArray, RngStream
 
+from cem.framework.graph import FixedParameter
 from cem.perceptron.mlp import MLP
 from cem.sip.gain import gain_gated
-from cem.sip.parameters import (
-    LogWeightParameter,
-    MetaParameter,
-    WitnessMultiplierParameter,
-    balance_parameter,
-    log_weight_parameter,
-)
+from cem.sip.parameters import MetaParameter, WitnessMultiplierParameter, balance_parameter
 from cem.sip.settings import PurificationSettings
 
 
@@ -258,8 +253,8 @@ def witness_objectives(
 class Witnesses(eqx.Module):
     """The integral and proportional witnesses that test one prediction's residuals.
 
-    A nonnegative multiplier bounds the integral witness's norm. The causal weight and damping
-    balance, both metaparameters, set the weights of the two objectives within the confounding
+    A nonnegative multiplier bounds the integral witness's norm. The fixed causal gain and the
+    damping balance, a metaparameter, set the weights of the two objectives within the confounding
     objective (see `PurificationSettings`). The mismatch and TD-error circuits
     each hold one. See `sip-confounding-witness` and `sip-proportional-witness` in the thesis.
     """
@@ -267,7 +262,7 @@ class Witnesses(eqx.Module):
     integral_map: IntegralWitnessMap
     proportional_map: ProportionalWitnessMap
     multiplier: WitnessMultiplierParameter  # scalar
-    causal_weight: LogWeightParameter  # scalar
+    causal_gain: FixedParameter[JaxRealArray]  # scalar
     damping_balance: MetaParameter  # scalar
 
     @classmethod
@@ -277,13 +272,14 @@ class Witnesses(eqx.Module):
         *,
         instrument_features: int,
         settings: PurificationSettings,
+        causal_gain: float,
         streams: Mapping[str, RngStream],
     ) -> Witnesses:
         """Build witnesses for `n` channels from `instrument_features` instruments.
 
-        The settings give the witness maps' hidden widths, the causal weight, and the damping
-        balance. The multiplier
-        starts at zero, so the norm bound is inactive until the witness exceeds it.
+        The settings give the witness maps' hidden widths and the damping balance, and the causal
+        gain scales both objectives' weights. The multiplier starts at zero, so the norm bound is
+        inactive until the witness exceeds it.
         """
         return Witnesses(
             integral_map=IntegralWitnessMap.create(
@@ -299,18 +295,19 @@ class Witnesses(eqx.Module):
                 streams=streams,
             ),
             multiplier=WitnessMultiplierParameter(jnp.zeros(())),
-            causal_weight=log_weight_parameter(settings.causal_weight),
+            causal_gain=FixedParameter(jnp.asarray(causal_gain, dtype=jnp.float64)),
             damping_balance=balance_parameter(settings.damping_balance),
         )
 
     def objective_weights(self) -> tuple[JaxRealArray, JaxRealArray]:
         """Return the integral and proportional objectives' weights.
 
-        They sum to the causal weight, divided by the damping balance (see `PurificationSettings`).
+        Their geometric mean is the causal gain, and the damping balance is their log ratio (see
+        `PurificationSettings`).
         """
-        causal_weight = self.causal_weight.weight
-        balance = self.damping_balance.setting
-        return causal_weight * jax.nn.sigmoid(-balance), causal_weight * jax.nn.sigmoid(balance)
+        gain = self.causal_gain.value
+        half_balance = 0.5 * self.damping_balance.setting
+        return gain * jnp.exp(-half_balance), gain * jnp.exp(half_balance)
 
     def infer(
         self,
@@ -346,11 +343,33 @@ class Witnesses(eqx.Module):
             inference: Whether the maps run in inference mode.
         """
         integral, proportional = self.infer(instruments, streams=streams, inference=inference)
+        return self.score(
+            residuals, integral_witness=integral, proportional_witness=proportional, gain=gain
+        )
+
+    def score(
+        self,
+        residuals: JaxRealArray,
+        *,
+        integral_witness: JaxRealArray,
+        proportional_witness: JaxRealArray,
+        gain: JaxRealArray | None,
+    ) -> WitnessObjectives:
+        """Score the residuals against witnesses already evaluated, with this module's weights.
+
+        See `witness_objectives`.
+
+        Args:
+            residuals: The mean and variance residuals, shape (n, 2).
+            integral_witness: The integral witness, shape (n, 2).
+            proportional_witness: The proportional witness, shape (n, 2).
+            gain: The gain observation, shape (n,), held fixed, or None for unit gain.
+        """
         integral_weight, damping_weight = self.objective_weights()
         return witness_objectives(
             residuals,
-            integral_witness=integral,
-            proportional_witness=proportional,
+            integral_witness=integral_witness,
+            proportional_witness=proportional_witness,
             gain=gain,
             multiplier=self.multiplier.value,
             integral_weight=integral_weight,

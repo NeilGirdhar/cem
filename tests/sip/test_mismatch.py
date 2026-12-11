@@ -28,6 +28,7 @@ def _mismatch(n: int, streams: Mapping[str, RngStream]) -> Mismatch:
         predictor_features=2,
         gain_features=1,
         mismatch_settings=MISMATCH_SETTINGS,
+        causal_gain=1.0,
         streams=streams,
     )
 
@@ -178,6 +179,7 @@ def _recruiter_mismatch(n: int, streams: Mapping[str, RngStream]) -> Mismatch:
         predictor_features=2,
         gain_features=0,
         mismatch_settings=MISMATCH_SETTINGS,
+        causal_gain=1.0,
         streams=streams,
     )
 
