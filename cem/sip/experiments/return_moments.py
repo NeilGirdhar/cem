@@ -22,8 +22,7 @@ from cem.framework.plotter.plotter import PlottedSeries, Plotter
 from cem.framework.problem import DataSource, Problem
 from cem.framework.solution import Inference, InferenceResult, Telemetries, Telemetry
 from cem.framework.solver import Solver, float_field, int_field
-from cem.sip.model import SIPModel
-from cem.sip.parameters import META_LEARNING_RATE
+from cem.sip.model import adam_gradient_transformations
 from cem.sip.settings import TDSettings
 from cem.sip.td_error import TDError
 
@@ -230,7 +229,7 @@ class ReturnMomentsSolver(Solver[ReturnMomentsProblem]):
         default=0.003, domain=FloatDistribution(1e-4, 1.0, log=True), optimize=True
     )
     meta_learning_rate: float = float_field(
-        default=META_LEARNING_RATE, domain=FloatDistribution(1e-6, 1.0, log=True)
+        default=0.01, domain=FloatDistribution(1e-6, 1.0, log=True)
     )
     inference_examples: int = int_field(default=64, domain=IntDistribution(1, 1 << 12, log=True))
     inference_batch_size: int = int_field(default=64, domain=IntDistribution(1, 1 << 12, log=True))
@@ -256,7 +255,7 @@ class ReturnMomentsSolver(Solver[ReturnMomentsProblem]):
 
     @override
     def gradient_transformations(self) -> DisGradientTransformation:
-        return SIPModel.gradient_transformations(self.learning_rate, self.meta_learning_rate)
+        return adam_gradient_transformations(self.learning_rate, self.meta_learning_rate)
 
 
 class ReturnMomentsPlotter(Plotter):

@@ -9,7 +9,8 @@ from efax import NormalPP, NormalVP
 from tjax import JaxRealArray, RngStream
 
 from cem.framework.graph import DisModel, Model
-from cem.sip import IntegralWitnessMap, ProportionalWitnessMap, SIPModel
+from cem.sip import IntegralWitnessMap, ProportionalWitnessMap
+from cem.sip.model import adam_gradient_transformations
 from cem.sip.parameters import WitnessMultiplierParameter
 from cem.sip.settings import PurificationSettings
 from cem.sip.witness import (
@@ -196,7 +197,7 @@ class _MultiplierModel(Model):
 def test_sip_routing_projects_the_multiplier_onto_nonnegative_values(
     gradient: float, *, expect_positive: bool
 ) -> None:
-    transform = SIPModel.gradient_transformations(0.1)
+    transform = adam_gradient_transformations(0.1, 0.01)
     parameter_types = tuple(transform.learnable_parameter_types())
 
     def partition(value: float) -> DisModel:

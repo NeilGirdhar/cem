@@ -265,7 +265,7 @@ def test_shared_training_updates_sip_predictions(
     )
     data_source = _DataSource(_ProblemState(observation))
     problem = _Problem(data_source)
-    transforms = model.gradient_transformations(0.001)
+    transforms = model.gradient_transformations()
     solution = TrainingSolution.create(problem, model, transforms)
     result = solution.inference.train_one_episode(
         1, jr.key(0), jr.key(1), transforms, data_source, problem, solution.solution_state

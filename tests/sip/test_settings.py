@@ -59,3 +59,11 @@ def test_causal_gain_must_be_positive_and_finite(causal_gain: float) -> None:
     environment = EnvironmentFeatures(observation_features=1, action_features=1)
     with pytest.raises(ValueError, match="causal_gain"):
         replace(SIPAgentSettings(environment=environment, level_sizes=()), causal_gain=causal_gain)
+
+
+@pytest.mark.parametrize("name", ["learning_rate", "meta_learning_rate"])
+@pytest.mark.parametrize("rate", [0.0, -0.1, math.inf, math.nan])
+def test_learning_rates_must_be_positive_and_finite(name: str, rate: float) -> None:
+    environment = EnvironmentFeatures(observation_features=1, action_features=1)
+    with pytest.raises(ValueError, match=name):
+        replace(SIPAgentSettings(environment=environment, level_sizes=()), **{name: rate})

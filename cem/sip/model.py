@@ -19,11 +19,7 @@ from cem.framework.graph import (
     ParameterType,
 )
 from cem.framework.problem.data_source import ProblemObservation
-from cem.sip.parameters import (
-    META_LEARNING_RATE,
-    WitnessMultiplierParameter,
-    meta_gradient_transformations,
-)
+from cem.sip.parameters import WitnessMultiplierParameter, meta_gradient_transformations
 from cem.sip.sip_agent import SIPAgent
 
 
@@ -40,6 +36,29 @@ class SIPActionConfiguration(NodeConfiguration):
     action: NormalNP
 
 
+def adam_gradient_transformations(
+    learning_rate: float, meta_learning_rate: float
+) -> DisGradientTransformation:
+    """Apply Adam to every learnable parameter except metaparameters.
+
+    Witness multipliers are projected onto the nonnegative reals after each Adam step.
+    Metaparameters take SGD at the meta learning rate (see `meta_gradient_transformations`).
+    """
+    return DisGradientTransformation(
+        [
+            (ParameterType(FixedParameter), None),
+            *meta_gradient_transformations(meta_learning_rate),
+            (
+                ParameterType(WitnessMultiplierParameter),
+                ChainedGradientTransformation[Model](
+                    [Adam[Model](learning_rate), KeepParamsNonnegative[Model]()]
+                ),
+            ),
+            (ParameterType(LearnableParameter), Adam[Model](learning_rate)),
+        ]
+    )
+
+
 class SIPModel(Model):
     """Adapt an agent and its recurrent state to the shared training loop."""
 
@@ -51,27 +70,13 @@ class SIPModel(Model):
         agent, state = eqx.nn.make_with_state(lambda: agent)()
         return SIPModel(agent, FixedParameter(state))
 
-    @staticmethod
-    def gradient_transformations(
-        learning_rate: float, meta_learning_rate: float = META_LEARNING_RATE
-    ) -> DisGradientTransformation:
-        """Apply Adam to every learnable parameter except metaparameters.
+    def gradient_transformations(self) -> DisGradientTransformation:
+        """Route the agent's parameters at the learning rates its settings chose.
 
-        Witness multipliers are projected onto the nonnegative reals after each Adam step.
-        Metaparameters take SGD at the meta learning rate (see `meta_gradient_transformations`).
+        See `adam_gradient_transformations`.
         """
-        return DisGradientTransformation(
-            [
-                (ParameterType(FixedParameter), None),
-                *meta_gradient_transformations(meta_learning_rate),
-                (
-                    ParameterType(WitnessMultiplierParameter),
-                    ChainedGradientTransformation[Model](
-                        [Adam[Model](learning_rate), KeepParamsNonnegative[Model]()]
-                    ),
-                ),
-                (ParameterType(LearnableParameter), Adam[Model](learning_rate)),
-            ]
+        return adam_gradient_transformations(
+            self.agent.learning_rate, self.agent.meta_learning_rate
         )
 
     @override

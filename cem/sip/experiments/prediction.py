@@ -43,7 +43,6 @@ from cem.framework.solver import Solver, bool_field, float_field, int_field
 from cem.npn.gaussian import MINIMUM_VARIANCE, UNIT_SOFTPLUS_RAW
 from cem.sip.mismatch import Mismatch
 from cem.sip.parameters import (
-    META_LEARNING_RATE,
     WitnessMultiplierParameter,
     meta_gradient_transformations,
 )
@@ -596,7 +595,7 @@ class NonlinearCurvesPlotter(Plotter):
 
 
 def sgd_gradient_transformations(
-    learning_rate: float, meta_learning_rate: float = META_LEARNING_RATE
+    learning_rate: float, meta_learning_rate: float
 ) -> DisGradientTransformation:
     """Apply SGD to every learnable parameter, keeping witness multipliers nonnegative.
 
@@ -635,6 +634,9 @@ class PurificationSolver(Solver[ConfoundedPredictionProblem]):
     learning_rate: float = float_field(
         default=0.003, domain=FloatDistribution(1e-4, 1.0, log=True), optimize=True
     )
+    meta_learning_rate: float = float_field(
+        default=0.01, domain=FloatDistribution(1e-6, 1.0, log=True)
+    )
 
     @override
     def problem(self) -> ConfoundedPredictionProblem:
@@ -659,7 +661,7 @@ class PurificationSolver(Solver[ConfoundedPredictionProblem]):
 
     @override
     def gradient_transformations(self) -> DisGradientTransformation:
-        return sgd_gradient_transformations(self.learning_rate)
+        return sgd_gradient_transformations(self.learning_rate, self.meta_learning_rate)
 
 
 ONE_PARENT = "One parent"
@@ -1424,6 +1426,9 @@ class EndogenousGainSolver(Solver[EndogenousGainProblem]):
     learning_rate: float = float_field(
         default=0.003, domain=FloatDistribution(1e-4, 1.0, log=True), optimize=True
     )
+    meta_learning_rate: float = float_field(
+        default=0.01, domain=FloatDistribution(1e-6, 1.0, log=True)
+    )
 
     @override
     def problem(self) -> EndogenousGainProblem:
@@ -1441,7 +1446,7 @@ class EndogenousGainSolver(Solver[EndogenousGainProblem]):
 
     @override
     def gradient_transformations(self) -> DisGradientTransformation:
-        return sgd_gradient_transformations(self.learning_rate)
+        return sgd_gradient_transformations(self.learning_rate, self.meta_learning_rate)
 
 
 class EndogenousGainScoresPlotter(Plotter):

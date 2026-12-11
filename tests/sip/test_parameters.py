@@ -6,7 +6,7 @@ import pytest
 
 from cem.framework.graph import DisGradientTransformation, DisModel, Model
 from cem.sip.experiments.prediction import sgd_gradient_transformations
-from cem.sip.model import SIPModel
+from cem.sip.model import adam_gradient_transformations
 from cem.sip.parameters import (
     MAXIMUM_BALANCE,
     MAXIMUM_WEIGHT,
@@ -42,7 +42,7 @@ def test_log_weight_reads_as_its_weight() -> None:
 @pytest.mark.parametrize(
     "transform",
     [
-        SIPModel.gradient_transformations(_LEARNING_RATE, _META_LEARNING_RATE),
+        adam_gradient_transformations(_LEARNING_RATE, _META_LEARNING_RATE),
         sgd_gradient_transformations(_LEARNING_RATE, _META_LEARNING_RATE),
     ],
 )

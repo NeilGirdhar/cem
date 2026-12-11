@@ -33,7 +33,9 @@ class SIPAgent(eqx.Module):
     """Interpret observations and choose actions that seek higher expected reward.
 
     The curiosity and tracking weights are metaparameters that scale the intrinsic reward channels
-    (see `SIPAgentSettings`). See `causal-agent-arch-figure` in the thesis.
+    (see `SIPAgentSettings`). The agent carries its learning rates, so that training routes its
+    parameters at the rates its settings chose (see `SIPModel`). See `causal-agent-arch-figure` in
+    the thesis.
     """
 
     sensations: Sensations
@@ -41,6 +43,8 @@ class SIPAgent(eqx.Module):
     reward_critic: RewardCritic
     curiosity_weight: LogWeightParameter  # scalar
     tracking_weight: LogWeightParameter  # scalar
+    learning_rate: float = eqx.field(static=True)
+    meta_learning_rate: float = eqx.field(static=True)
 
     @classmethod
     def create(
@@ -112,6 +116,8 @@ class SIPAgent(eqx.Module):
             reward_critic=reward_critic,
             curiosity_weight=log_weight_parameter(agent_settings.curiosity_weight),
             tracking_weight=log_weight_parameter(agent_settings.tracking_weight),
+            learning_rate=agent_settings.learning_rate,
+            meta_learning_rate=agent_settings.meta_learning_rate,
         )
 
     def step(

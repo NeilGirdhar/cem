@@ -68,7 +68,12 @@ class EnvironmentFeatures:
 
 @dataclass(frozen=True, kw_only=True)
 class SIPAgentSettings:
-    """Environment and feature widths, circuit settings, discount, causal gain, and drive weights.
+    """Environment and feature widths, circuit settings, learning rates, and the agent's weights.
+
+    The learning rate sets the step size of every learned parameter except the metaparameters,
+    which take SGD at the meta learning rate. Metaparameter meta-losses are of order one, so the
+    meta learning rate is set for a metaparameter to settle within a few thousand updates; at 0.01
+    the uncertainty weight frees experiment 16's broad prediction and then decays to zero.
 
     The discount defines the return that the reward critic predicts, so it is fixed by the task
     rather than learned.
@@ -91,12 +96,18 @@ class SIPAgentSettings:
     prospect_sizes: tuple[int, ...] | None = None
     mismatch_settings: MismatchSettings = field(default_factory=MismatchSettings)
     td_settings: TDSettings = field(default_factory=TDSettings)
+    learning_rate: float = 0.003
+    meta_learning_rate: float = 0.01
     discount: float = 1.0
     causal_gain: float = 1.0
     curiosity_weight: float = 1.0
     tracking_weight: float = 1.0
 
     def __post_init__(self) -> None:
+        for name in ("learning_rate", "meta_learning_rate"):
+            if not 0.0 < getattr(self, name) < math.inf:
+                msg = f"{name} must be positive and finite"
+                raise ValueError(msg)
         _check_range("discount", self.discount, 0.0, 1.0)
         if not 0.0 < self.causal_gain < math.inf:
             msg = "causal_gain must be positive and finite"
