@@ -62,7 +62,8 @@ def test_local_draw_tops_up_to_the_desired_variance() -> None:
         for score in scores[condition]:
             assert score["inherited_mean"] ** 2 > score["desired_variance"]
             assert score["local_variance"] == 0.0
-            assert score["largest_displacement"] == 0.0
+            # The displacement is measured through a floating-point round trip.
+            assert score["largest_displacement"] == pytest.approx(0.0, abs=_ROUNDING)
             assert score["observation_change"] == pytest.approx(0.0, abs=_ROUNDING)
             assert score["instrument_change"] == pytest.approx(0.0, abs=_ROUNDING)
 
