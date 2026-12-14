@@ -28,7 +28,7 @@ _logged_inference_jit_signatures: set[tuple[int, int, tuple[str, ...]]] = set()
 
 
 @partial(jit, static_argnames=("batch_size", "max_chunk_size"))
-def infer_episode_chunk(  # ruff:ignore[too-many-arguments, too-many-positional-arguments]
+def infer_episode_chunk(  # ruff:ignore[too-many-parameters, too-many-positional-parameters]
     inference: Inference,
     batch_size: int,
     example_key_base: KeyArray,

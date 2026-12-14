@@ -136,7 +136,7 @@ class SIPFeature(eqx.Module):
 class SensationFeature(SIPFeature):
     """Learn a sensation from the dissonance that its sensation stack supplies."""
 
-    def step(  # ruff: ignore[too-many-arguments]
+    def step(  # ruff: ignore[too-many-parameters]
         self,
         state: eqx.nn.State,
         key: KeyArray,
@@ -169,7 +169,7 @@ class SensationFeature(SIPFeature):
 class IntentionFeature(SIPFeature):
     """Learn an intention from reward, curiosity, and tracking advantages."""
 
-    def step(  # ruff: ignore[too-many-arguments]
+    def step(  # ruff: ignore[too-many-parameters]
         self,
         state: eqx.nn.State,
         key: KeyArray,

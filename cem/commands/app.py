@@ -75,7 +75,7 @@ def generate(
 
 
 @app.command()
-def optimize(  # ruff:ignore[too-many-arguments]
+def optimize(  # ruff:ignore[too-many-parameters]
     name: str,
     *,
     mode: Annotated[OptimizationMode, Argument()] = OptimizationMode.single_task,

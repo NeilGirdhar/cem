@@ -173,7 +173,7 @@ class Inference(eqx.Module, JaxAbstractClass):
         observation: object,
         state: object,
         learnable_parameters: Model,
-        inference: bool,  # ruff:ignore[boolean-type-hint-positional-argument]
+        inference: bool,  # ruff:ignore[boolean-annotated-positional-parameter]
     ) -> tuple[JaxArray, Any, frozendict[str, NodeConfiguration]]:
         streams = create_streams({"inference": inference_key})
         model = self.assemble_model(learnable_parameters)

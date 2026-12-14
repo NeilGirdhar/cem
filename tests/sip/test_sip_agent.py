@@ -155,7 +155,7 @@ def test_tracking_rewards_low_reconstruction_loss(
     captured: list[NormalNP] = []
     original_step = RewardCritic.step
 
-    def capture(  # ruff: ignore[too-many-arguments]
+    def capture(  # ruff: ignore[too-many-parameters]
         self: RewardCritic,
         state: eqx.nn.State,
         key: KeyArray,

@@ -30,7 +30,7 @@ _logged_training_jit_signatures: set[tuple[int, int, tuple[str, ...]]] = set()
 
 
 @partial(jit, static_argnames=("batch_size", "max_chunk_size"))
-def train_episode_chunk(  # ruff:ignore[too-many-arguments, too-many-positional-arguments]
+def train_episode_chunk(  # ruff:ignore[too-many-parameters, too-many-positional-parameters]
     solution: TrainingSolution,
     batch_size: int,
     example_key_base: KeyArray,
