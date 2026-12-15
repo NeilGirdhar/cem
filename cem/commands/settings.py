@@ -2,16 +2,15 @@
 
 from pathlib import Path
 
+import wandb
 from optuna.storages import JournalStorage
 from optuna.storages.journal import JournalFileBackend
-
-from cem.framework.solution.wandb_tools import WAndBInitSettings
 
 jax_cache_dir = "./.jax_cache"
 optuna_cache = Path("./.optuna_cache/journal.log").resolve()
 optuna_sampler = None
 wandb_cache_path = Path("./.wandb_cache").resolve()
-wandb_settings = WAndBInitSettings(dir=wandb_cache_path, entity="neilgirdhar")
+wandb_settings = wandb.Settings(root_dir=wandb_cache_path, entity="neilgirdhar")
 
 
 def get_optuna_storage() -> JournalStorage:

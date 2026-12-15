@@ -6,12 +6,12 @@ from dataclasses import dataclass
 from functools import reduce
 from typing import Any
 
+import wandb
 from optuna.distributions import BaseDistribution
 from rich.progress import Progress
 
 from cem.framework.reporting import console_progress_bar
 from cem.framework.solution import ExecutionPacket, Telemetries
-from cem.framework.solution.wandb_tools import WAndBInitSettings
 from cem.framework.solver import Solver
 from cem.tuned_defaults import tuned_defaults_for_experiment
 
@@ -171,10 +171,13 @@ class Experiment:
         hyperparameters: Mapping[str, Any],
         *,
         progress_manager: Progress | None = None,
-        wandb_settings: WAndBInitSettings | None = None,
+        wandb_settings: wandb.Settings | None = None,
         enable_profiling: bool = False,
     ) -> list[Run]:
-        """Train and evaluate each variant at every sweep entry with the requested telemetry."""
+        """Train and evaluate each variant at every sweep entry with the requested telemetry.
+
+        Each Weights & Biases run records ``hyperparameters`` as its config.
+        """
         telemetries = self.all_telemetries()
         collected: list[Run] = []
         for variant in self.variants:
@@ -185,6 +188,7 @@ class Experiment:
                     run_label=variant.label or None,
                     telemetries=telemetries,
                     wandb_settings=wandb_settings,
+                    wandb_config=dict(hyperparameters),
                     enable_profiling=enable_profiling,
                 )
                 training_results, inference_results = solver.training_and_inference_result(

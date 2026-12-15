@@ -1,8 +1,8 @@
 """Run Optuna searches and save the best trial's hyperparameters as experiment defaults."""
 
+import copy
 import logging
 from collections.abc import Callable
-from dataclasses import replace
 from enum import StrEnum
 from typing import Any
 
@@ -87,9 +87,7 @@ def _objective(
 ) -> float:
     """Run an experiment with one trial's settings and evaluate its objective."""
     adjusted_wandb_settings = (
-        replace(wandb_settings, name=experiment.name, config=hyperparameters, reinit=True)
-        if wandb
-        else None
+        copy.replace(wandb_settings, run_name=experiment.name, reinit=True) if wandb else None
     )
     with solver_context_manager(jax_cache_dir=jax_cache_dir, thread_limit=None):
         runs = experiment.runs(

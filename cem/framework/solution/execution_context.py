@@ -1,14 +1,16 @@
 """Collect telemetry chunks and manage progress, logging, and profiling for an execution."""
 
+import copy
 import tempfile
 from collections.abc import Generator
 from contextlib import ExitStack, contextmanager
-from dataclasses import fields, is_dataclass, replace
+from dataclasses import fields, is_dataclass
 from pathlib import Path
 from typing import Any
 
 import jax.numpy as jnp
 import rich.progress as rp
+import wandb
 from jax import tree
 from jax.profiler import trace
 from tjax.dataclasses import DataclassInstance
@@ -16,7 +18,7 @@ from wandb.sdk.wandb_run import Run
 
 from .execution_packet import ExecutionPacket
 from .telemetry import Telemetry
-from .wandb_tools import WandBDict, wandb_init
+from .wandb_tools import WandBDict
 
 _JOB_TYPE_TITLES = {
     "inference": "Inferring",
@@ -114,10 +116,14 @@ class ExecutionContext[T: Telemetry = Telemetry]:
             if not packet.progress_manager.live.is_started:
                 exit_stack.enter_context(packet.progress_manager)
         if packet.wandb_settings is not None and use_wandb:
-            wandb_settings = replace(packet.wandb_settings, job_type=job_type, group=solver_name)
-            assert isinstance(wandb_settings.dir, Path)
-            wandb_settings.dir.mkdir(parents=True, exist_ok=True)
-            wandb_run = exit_stack.enter_context(wandb_init(wandb_settings))
+            wandb_settings = copy.replace(
+                packet.wandb_settings, run_job_type=job_type, run_group=solver_name
+            )
+            if wandb_settings.root_dir is not None:
+                Path(wandb_settings.root_dir).mkdir(parents=True, exist_ok=True)
+            wandb_run = exit_stack.enter_context(
+                wandb.init(config=packet.wandb_config, settings=wandb_settings)
+            )
         else:
             wandb_run = None
         if packet.enable_profiling:

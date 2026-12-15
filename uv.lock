@@ -226,7 +226,7 @@ requires-dist = [
     { name = "threadpoolctl", specifier = ">=3.7" },
     { name = "tjax", specifier = ">=2.4.1" },
     { name = "typer", specifier = ">=0.27.3" },
-    { name = "wandb", specifier = ">=0.31" },
+    { name = "wandb", specifier = ">=0.31.3" },
 ]
 
 [package.metadata.requires-dev]

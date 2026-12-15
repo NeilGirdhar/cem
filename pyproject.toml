@@ -46,7 +46,7 @@ dependencies = [
   "threadpoolctl>=3.7",
   "tjax>=2.4.1",
   "typer>=0.27.3",
-  "wandb>=0.31",
+  "wandb>=0.31.3",
 ]
 urls.Documentation = "https://github.com/NeilGirdhar/cem#readme"
 urls.Issues = "https://github.com/NeilGirdhar/cem/issues"
