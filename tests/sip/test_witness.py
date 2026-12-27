@@ -133,8 +133,7 @@ def test_proportional_witness_objective_pushes_residuals_by_the_witness() -> Non
 def test_witness_objectives_combine_and_route_gradients() -> None:
     """The prediction sees both witnesses fixed; each witness sees the residuals fixed."""
     proportional = 0.5 * _WITNESS
-    integral_weight = jnp.asarray(1.5)
-    damping_weight = jnp.asarray(2.0)
+    causal_gain = jnp.asarray(1.5)
 
     def objectives(
         residuals: JaxRealArray, integral: JaxRealArray, proportional: JaxRealArray
@@ -145,22 +144,24 @@ def test_witness_objectives_combine_and_route_gradients() -> None:
             proportional_witness=proportional,
             gain=_GAIN,
             multiplier=jnp.asarray(0.0),
-            integral_weight=integral_weight,
-            damping_weight=damping_weight,
+            causal_gain=causal_gain,
         )
 
     result = objectives(_RESIDUALS, _WITNESS, proportional)
     assert jnp.isclose(
         result.confounding_objective,
-        integral_weight * integral_witness_objective(_RESIDUALS, _WITNESS, _GAIN)
-        + damping_weight * proportional_witness_objective(_RESIDUALS, proportional, _GAIN),
+        causal_gain
+        * (
+            integral_witness_objective(_RESIDUALS, _WITNESS, _GAIN)
+            + proportional_witness_objective(_RESIDUALS, proportional, _GAIN)
+        ),
     )
     confounding_gradients = jax.grad(
         lambda *args: objectives(*args).confounding_objective, argnums=(0, 1, 2)
     )(_RESIDUALS, _WITNESS, proportional)
     assert jnp.allclose(
         confounding_gradients[0],
-        _GAIN[:, None] * (integral_weight * _WITNESS + damping_weight * proportional),
+        causal_gain * _GAIN[:, None] * (_WITNESS + proportional),
     )
     assert jnp.allclose(confounding_gradients[1], 0.0)
     assert jnp.allclose(confounding_gradients[2], 0.0)
@@ -233,18 +234,26 @@ def test_witness_residuals_subtract_prediction_from_target() -> None:
     )
 
 
-@pytest.mark.parametrize("balance", [-1.5, 0.0, 2.0])
-def test_objective_weights_have_the_gain_as_geometric_mean_and_the_balance_as_log_ratio(
-    streams: Mapping[str, RngStream], balance: float
+def test_score_weights_both_objectives_by_the_causal_gain(
+    streams: Mapping[str, RngStream],
 ) -> None:
     gain = 1.5
     witnesses = Witnesses.create(
-        _N,
+        2,
         instrument_features=_FEATURES,
-        settings=PurificationSettings(damping_balance=balance),
+        settings=PurificationSettings(),
         causal_gain=gain,
         streams=streams,
     )
-    integral_weight, damping_weight = witnesses.objective_weights()
-    assert jnp.sqrt(integral_weight * damping_weight) == pytest.approx(gain)
-    assert jnp.log(damping_weight / integral_weight) == pytest.approx(balance)
+    proportional = 0.5 * _WITNESS
+    result = witnesses.score(
+        _RESIDUALS, integral_witness=_WITNESS, proportional_witness=proportional, gain=_GAIN
+    )
+    assert jnp.isclose(
+        result.confounding_objective,
+        gain
+        * (
+            integral_witness_objective(_RESIDUALS, _WITNESS, _GAIN)
+            + proportional_witness_objective(_RESIDUALS, proportional, _GAIN)
+        ),
+    )

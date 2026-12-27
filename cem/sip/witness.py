@@ -12,7 +12,7 @@ from tjax import JaxRealArray, RngStream
 from cem.framework.graph import FixedParameter
 from cem.perceptron.mlp import MLP
 from cem.sip.gain import gain_gated
-from cem.sip.parameters import MetaParameter, WitnessMultiplierParameter, balance_parameter
+from cem.sip.parameters import WitnessMultiplierParameter
 from cem.sip.settings import PurificationSettings
 
 
@@ -213,14 +213,13 @@ def witness_objectives(
     proportional_witness: JaxRealArray,
     gain: JaxRealArray | None,
     multiplier: JaxRealArray,
-    integral_weight: JaxRealArray,
-    damping_weight: JaxRealArray,
+    causal_gain: JaxRealArray,
 ) -> WitnessObjectives:
     """Return the confounding objective and the witness objectives for one prediction.
 
-    The confounding objective is the weighted sum of the two witness objectives with the witnesses
-    held fixed; the prediction descends it. Each
-    witness ascends its own objective with the residuals held fixed. See
+    The confounding objective is the sum of the two witness objectives with the witnesses held
+    fixed, scaled by the causal gain; the prediction descends it. Each witness ascends its own
+    objective with the residuals held fixed. See
     `sip-prediction-purification` and `sip-witness-learning` in the thesis.
 
     Args:
@@ -229,15 +228,15 @@ def witness_objectives(
         proportional_witness: The proportional witness, shape (n, 2).
         gain: The gain observation, shape (n,), held fixed, or None for unit gain.
         multiplier: The witness multiplier, a nonnegative scalar.
-        integral_weight: The nonnegative weight on the integral objective.
-        damping_weight: The nonnegative weight on the proportional objective.
+        causal_gain: The positive weight on both witness objectives in the confounding objective.
     """
     fixed_residuals = jax.lax.stop_gradient(residuals)
     fixed_integral = jax.lax.stop_gradient(integral_witness)
     fixed_proportional = jax.lax.stop_gradient(proportional_witness)
-    confounding_objective = integral_weight * integral_witness_objective(
-        residuals, fixed_integral, gain
-    ) + damping_weight * proportional_witness_objective(residuals, fixed_proportional, gain)
+    confounding_objective = causal_gain * (
+        integral_witness_objective(residuals, fixed_integral, gain)
+        + proportional_witness_objective(residuals, fixed_proportional, gain)
+    )
     return WitnessObjectives(
         confounding_objective=confounding_objective,
         integral_witness_objective=integral_witness_objective(
@@ -253,17 +252,16 @@ def witness_objectives(
 class Witnesses(eqx.Module):
     """The integral and proportional witnesses that test one prediction's residuals.
 
-    A nonnegative multiplier bounds the integral witness's norm. The fixed causal gain and the
-    damping balance, a metaparameter, set the weights of the two objectives within the confounding
-    objective (see `PurificationSettings`). The mismatch and TD-error circuits
-    each hold one. See `sip-confounding-witness` and `sip-proportional-witness` in the thesis.
+    A nonnegative multiplier bounds the integral witness's norm. The fixed causal gain weights both
+    objectives within the confounding objective (see `SIPAgentSettings`). The mismatch and
+    TD-error circuits each hold one. See `sip-confounding-witness` and `sip-proportional-witness`
+    in the thesis.
     """
 
     integral_map: IntegralWitnessMap
     proportional_map: ProportionalWitnessMap
     multiplier: WitnessMultiplierParameter  # scalar
     causal_gain: FixedParameter[JaxRealArray]  # scalar
-    damping_balance: MetaParameter  # scalar
 
     @classmethod
     def create(
@@ -277,8 +275,8 @@ class Witnesses(eqx.Module):
     ) -> Witnesses:
         """Build witnesses for `n` channels from `instrument_features` instruments.
 
-        The settings give the witness maps' hidden widths and the damping balance, and the causal
-        gain scales both objectives' weights. The multiplier starts at zero, so the norm bound is
+        The settings give the witness maps' hidden widths, and the causal gain weights both
+        objectives. The multiplier starts at zero, so the norm bound is
         inactive until the witness exceeds it.
         """
         return Witnesses(
@@ -296,18 +294,7 @@ class Witnesses(eqx.Module):
             ),
             multiplier=WitnessMultiplierParameter(jnp.zeros(())),
             causal_gain=FixedParameter(jnp.asarray(causal_gain, dtype=jnp.float64)),
-            damping_balance=balance_parameter(settings.damping_balance),
         )
-
-    def objective_weights(self) -> tuple[JaxRealArray, JaxRealArray]:
-        """Return the integral and proportional objectives' weights.
-
-        Their geometric mean is the causal gain, and the damping balance is their log ratio (see
-        `PurificationSettings`).
-        """
-        gain = self.causal_gain.value
-        half_balance = 0.5 * self.damping_balance.setting
-        return gain * jnp.exp(-half_balance), gain * jnp.exp(half_balance)
 
     def infer(
         self,
@@ -365,13 +352,11 @@ class Witnesses(eqx.Module):
             proportional_witness: The proportional witness, shape (n, 2).
             gain: The gain observation, shape (n,), held fixed, or None for unit gain.
         """
-        integral_weight, damping_weight = self.objective_weights()
         return witness_objectives(
             residuals,
             integral_witness=integral_witness,
             proportional_witness=proportional_witness,
             gain=gain,
             multiplier=self.multiplier.value,
-            integral_weight=integral_weight,
-            damping_weight=damping_weight,
+            causal_gain=self.causal_gain.value,
         )

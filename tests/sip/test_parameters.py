@@ -8,11 +8,9 @@ from cem.framework.graph import DisGradientTransformation, DisModel, Model
 from cem.sip.experiments.prediction import sgd_gradient_transformations
 from cem.sip.model import adam_gradient_transformations
 from cem.sip.parameters import (
-    MAXIMUM_BALANCE,
     MAXIMUM_WEIGHT,
     LogWeightParameter,
     MetaParameter,
-    balance_parameter,
     log_weight_parameter,
     multiplier_parameter,
 )
@@ -22,8 +20,8 @@ _META_LEARNING_RATE = 0.01
 
 
 class _MetaModel(Model):
-    multiplier: MetaParameter
-    balance: MetaParameter
+    lower_multiplier: MetaParameter
+    upper_multiplier: MetaParameter
     log_weight: LogWeightParameter
 
 
@@ -53,7 +51,7 @@ def test_metaparameters_take_sgd_within_their_bounds(
     parameter_types = tuple(transform.learnable_parameter_types())
     model = _MetaModel(
         multiplier_parameter(0.005),
-        balance_parameter(MAXIMUM_BALANCE - 0.005),
+        multiplier_parameter(MAXIMUM_WEIGHT - 0.005),
         log_weight_parameter(1.0),
     )
     gradient = _MetaModel(
@@ -68,8 +66,8 @@ def test_metaparameters_take_sgd_within_their_bounds(
     update = delta.assembled()
     assert isinstance(update, _MetaModel)
     # Each unprojected step is 0.01, so both bounds clip it at 0.005.
-    assert update.multiplier.value == pytest.approx(-0.005)
-    assert update.balance.value == pytest.approx(0.005)
+    assert update.lower_multiplier.value == pytest.approx(-0.005)
+    assert update.upper_multiplier.value == pytest.approx(0.005)
     assert update.log_weight.value == pytest.approx(-_META_LEARNING_RATE)
 
 

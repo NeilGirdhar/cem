@@ -23,9 +23,9 @@ Circuit sub-modules:
   ascends `integral_witness_objective` under the participation-weighted norm bound, enforced by
   each circuit's learned witness multiplier. The proportional witness is unbounded and ascends
   `proportional_witness_objective`, a gain-weighted regression on the residuals.
-  `witness_objectives` combines them: the confounding objective adds the proportional objective,
-  scaled by the damping weight, to the integral objective, which damps purification without moving
-  its resting point.
+  `witness_objectives` combines them: the confounding objective is the sum of the integral and
+  proportional objectives, scaled by the causal gain. The proportional term damps purification
+  without moving its resting point.
 - `TDError` — Gaussian bootstrap value error with uncertainty penalty.
 - `Emitter` — forward dynamics: observation map, instrument map, noise top-up, injection.
 - `inherit_instrument`, `instrument_loss` — the first-stage instrument map and the
@@ -90,13 +90,14 @@ widths in `EnvironmentFeatures` and circuit settings in `MismatchSettings` and `
 agent derives connection widths from the environment and feature widths.
 
 The credit circuits need no settings: each goal credits the emission one step before it. Mismatch
-and TD settings select the prediction, integral witness, and proportional witness hidden widths, and
-the starting damping balance. The TD settings also give the starting uncertainty weight and whether
+and TD settings select the prediction, integral witness, and proportional witness hidden widths. The
+TD settings also give the starting uncertainty weight and whether
 it adapts. The agent settings give the learning rate and meta learning rate, the discount, the
 causal gain, and the starting curiosity and tracking weights. `SIPModel` routes the agent's
 parameters at the agent's two learning rates. The causal gain is how strongly every prediction
-responds to the confounding its witnesses detect; it sets how fast purification proceeds, not where
-it ends. By default, the maps have no hidden layers, the balance is zero, the learning rate is
+responds to the confounding its witnesses detect, and it weights the integral and proportional
+objectives alike; it sets how fast purification proceeds, not where it ends. By default, the maps
+have no hidden layers, the learning rate is
 0.003, the meta learning rate is 0.01, and the discount, causal gain, and other weights are one.
 
 ## Target code layout
@@ -181,7 +182,7 @@ full configuration and writes chart JSON.
    - **Damping.** Train three purification arms that differ only in the prediction's update:
      - integral only (no damping term);
      - proportional only (no integral term);
-     - both (causal gain 1 and `damping_balance = 0`, so each term has weight 1).
+     - both (causal gain 1, so each term has weight 1).
 
      Plot each seed's signed effect estimate over training, without averaging across seeds, and
      mark the true effect of 1.5. Over the last quarter of training, report each seed's bias,

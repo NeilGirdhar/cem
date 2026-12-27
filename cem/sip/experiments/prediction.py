@@ -187,11 +187,11 @@ class PurificationModel(Model):
             observation.predictor.instrument, streams=streams, inference=inference
         )
         residuals = witness_residuals(target, prediction)
-        integral_weight, damping_weight = witnesses.objective_weights()
+        causal_gain = witnesses.causal_gain.value
         return (
-            integral_weight
+            causal_gain
             * integral_witness_objective(residuals, jax.lax.stop_gradient(integral), None),
-            damping_weight
+            causal_gain
             * proportional_witness_objective(residuals, jax.lax.stop_gradient(proportional), None),
         )
 

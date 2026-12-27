@@ -3,29 +3,7 @@ from dataclasses import replace
 
 import pytest
 
-from cem.sip import (
-    EnvironmentFeatures,
-    MismatchSettings,
-    PurificationSettings,
-    SIPAgentSettings,
-    TDSettings,
-)
-
-_SETTINGS = (MismatchSettings, TDSettings)
-
-
-@pytest.mark.parametrize("settings", _SETTINGS)
-def test_default_damping_balance_is_neutral(settings: type[PurificationSettings]) -> None:
-    assert settings().damping_balance == 0.0
-
-
-@pytest.mark.parametrize("settings", _SETTINGS)
-@pytest.mark.parametrize("damping_balance", [-5.0, 5.0, math.nan])
-def test_damping_balance_rejects_values_outside_its_bounds(
-    settings: type[PurificationSettings], damping_balance: float
-) -> None:
-    with pytest.raises(ValueError, match="damping_balance"):
-        settings(damping_balance=damping_balance)
+from cem.sip import EnvironmentFeatures, SIPAgentSettings, TDSettings
 
 
 def test_uncertainty_weight_may_be_zero() -> None:

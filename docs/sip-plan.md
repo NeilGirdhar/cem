@@ -80,16 +80,14 @@ SIP's metaparameters are the weights that no principle fixes. Each is a fixed se
 | --- | --- | --- | --- | --- |
 | Emitter credit | Mean shrinkage weight | `Credit.mean_shrinkage` | 1 | A bound on the raw mean's expected square |
 | Emitter credit | Precision shrinkage weight ρ | `Credit.precision_shrinkage` | 0.025 | A band on the raw precision's log |
-| Witnesses | Integral–damping balance | `PurificationSettings.damping_balance` | 0 | Overshoot, the sign of the two witnesses' product |
 | TD-error circuit | Uncertainty weight | `TDSettings.uncertainty_weight` | 1 | Calibration of the predicted variance |
 | Agent drives | Curiosity weight | `SIPAgentSettings.curiosity_weight` | 1 | Long-run environment reward |
 | Agent drives | Tracking weight | `SIPAgentSettings.tracking_weight` | 1 | Long-run environment reward |
 
 The discount γ (`SIPAgentSettings.discount`) stays fixed, since it defines the return. The causal
-gain $g$ (`SIPAgentSettings.causal_gain`) stays fixed at 1 (see below). The prior precision is
-one, environment reward has weight one, and the witness norm bound is the mean gain. The two
-witness objectives get weights $g e^{-b/2}$ and $g e^{b/2}$ for balance $b$, so the gain is their
-geometric mean and the default gives each a weight of 1.
+gain $g$ (`SIPAgentSettings.causal_gain`) stays fixed at 1 and weights both witness objectives,
+which fixes the balance between them (see below). The prior precision is one, environment reward
+has weight one, and the witness norm bound is the mean gain.
 
 Each circuit metaparameter learns like the witness multiplier: a signal measured with gradients
 stopped drives it on a slower timescale than the circuit's own parameters, and it stops moving
@@ -98,8 +96,10 @@ where the signal is zero. Running averages are written $\bar{x}$ and the meta le
 - **Mean shrinkage weight $λ_μ ≥ 0$.** Constraint $\overline{μ^2} ≤ B_μ$, with $B_μ ≈ 1$. Update
   $λ_μ ← \max(0, λ_μ + η(\overline{μ^2} - B_μ))$, so the weight is zero while the mean stays
   inside the bound.
+
 - **Precision shrinkage weight $ρ ≥ 0$.** Constraint $\overline{|\log κ|} ≤ L$, with $L ≈ \log 10$,
   wide enough to hold a real goal curvature. Update $ρ ← \max(0, ρ + η(\overline{|\log κ|} - L))$.
+
 - **Causal gain $g$: fixed.** It is how strongly a prediction responds to the confounding its
   witnesses detect. Any $g > 0$ drives the prediction to the same causal answer, because the
   integral witness accumulates until the instrument-predictable residual is gone, so $g$ sets only
@@ -109,9 +109,30 @@ where the signal is zero. Running averages are written $\bar{x}$ and the meta le
   failed 6 of 25: a usage target makes the gain grow with the confounding, until the integral loop
   oscillates. The norm bound is slack at the end of 40 of 42 witness experiment runs, so there is
   no starved purification for a learned gain to fix.
-- **Balance $b$.** Signal $c$, the cosine between the gain-weighted integral witness and the
-  proportional witness. A negative cosine means overshoot. Update $b ← b - η(\bar{c} + ε_b)$,
-  clipped to $[-4, 4]$; the small drift $ε_b$ favours the integral side when nothing oscillates.
+
+- **Balance $b$: fixed at 0.** With weights $g e^{-b/2}$ on the integral objective and
+  $g e^{b/2}$ on the proportional one, $b$ is their log ratio, so $b = 0$ weights both by $g$. A
+  sweep over $b ∈ \{-3, …, 3\}$, three seeds each, worst seed reported:
+
+  | $b$ | Causal mean | Exp. 6 bias | Exp. 6 variability | Exp. 6 variance slope | Nonlinear | Exp. 15, no loss | Exp. 15, adaptive |
+  | --- | --- | --- | --- | --- | --- | --- | --- |
+  | −3 | 0.97 | 0.017 | 0.175 | diverged | 0.16 | 0.63 | 0.63 |
+  | −2 | 0.10 | 0.013 | 0.085 | 0.84 | 0.52 | 0.44 | 0.44 |
+  | −1 | 0.24 | 0.037 | 0.037 | 0.050 | 0.28 | 0.23 | 0.32 |
+  | 0 | 0.10 | 0.009 | 0.024 | 0.050 | 0.21 | 0.088 | 0.18 |
+  | 1 | 0.15 | 0.059 | 0.023 | 0.063 | 0.31 | 0.066 | 0.073 |
+  | 2 | 0.12 | 0.087 | 0.026 | 0.066 | 0.34 | 0.042 | 0.16 |
+  | 3 | 0.12 | 0.076 | 0.039 | 0.050 | 0.18 | 0.035 | 0.29 |
+
+  Integral-heavy balances oscillate and then diverge, and proportional-heavy ones leave more of the
+  penalty's bias, so $b = 0$ is at or near the best everywhere but experiment 15. There, with five
+  seeds, $b = 1$ lowers the mean slope error from 0.050 to 0.040 without the uncertainty loss and
+  from 0.081 to 0.041 with the adaptive weight, but loses on one or two seeds each, and it raises
+  experiment 6's bias sixfold. Control practice sets this ratio once per plant rather than by
+  gradient. If a circuit needs a balance far from 0, autotune it from the residual's lag-one
+  autocorrelation: negative (ringing) raises $b$, persistently positive (bias) lowers it, with a
+  floor that keeps noise off the integral cliff.
+
 - **Uncertainty weight $ω ≥ 0$.** Calibration excess
   $e = -2σ^2 ∂(L_\text{rec} + L_\text{conf})/∂σ^2$ for each step, the natural-gradient push of the
   circuit's other losses on the variance. With reconstruction alone it is
@@ -119,6 +140,7 @@ where the signal is zero. Running averages are written $\bar{x}$ and the meta le
   calibrated and about $γ^2 - 1$ in the variance trap. Update $ω ← \max(0, ω - η e)$.
   Any positive ω makes the variance too narrow, which makes $e$ positive, so ω needs no margin to
   decay to zero.
+
 - **Curiosity and tracking weights, in log space.** Emitter credit on environment reward: perturb
   the log weight by $ε \sim \mathcal{N}(0, s^2)$ for a period and ascend
   $\overline{ε A_\text{env}} / s^2$, where $A_\text{env}$ is the environment-reward part of the
@@ -131,7 +153,7 @@ Steps:
   behaviour.
 - [x] Add `MetaParameter`, read with gradients stopped and kept within static bounds: multipliers
   in $[0, 10^3]$ for the shrinkage and uncertainty weights, log weights in $[10^{-3}, 10^3]$ for the
-  curiosity and tracking weights, and the balance in $[-4, 4]$. Route them to SGD at a meta
+  curiosity and tracking weights. Route them to SGD at a meta
   learning rate. Experiments that keep the default `Solver` routing must add this entry before
   learning a metaparameter.
 - [x] Learn the uncertainty weight (unless `TDSettings.fixed_uncertainty_weight`, meta learning rate
@@ -151,10 +173,11 @@ Steps:
       16 are unchanged, since their witnesses are inactive.
 - [x] Try learning the causal weight from its use of the norm budget. It destabilized purification,
   so it is now a fixed causal gain of 1 in the agent settings (see above).
-- [ ] Learn the balance; check experiment 6's damping arms.
+- [x] Sweep the balance. It is fixed at 0, so the causal gain weights both witness objectives
+  (see above).
 - [ ] Learn the shrinkage weights; check experiment 11.
 - [ ] Learn the curiosity and tracking weights in the full agent.
-- [ ] Update the thesis: the causal gain and balance replace `DampingWeight`, the prior precision
+- [ ] Update the thesis: the causal gain replaces `DampingWeight`, the prior precision
   is one, and each metaparameter's meta-loss.
 
 ## Tests

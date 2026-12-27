@@ -22,7 +22,6 @@ from cem.framework.graph import LearnableParameter, Model, ParameterType, is_par
 # limit. A metaparameter that sits at a bound signals that its target is out of reach.
 MINIMUM_WEIGHT = 1e-3
 MAXIMUM_WEIGHT = 1e3
-MAXIMUM_BALANCE = 4.0
 
 
 class WitnessMultiplierParameter(LearnableParameter[JaxRealArray]):
@@ -70,13 +69,6 @@ def log_weight_parameter(weight: float) -> LogWeightParameter:
         jnp.log(jnp.asarray(weight, dtype=jnp.float64)),
         lower=math.log(MINIMUM_WEIGHT),
         upper=math.log(MAXIMUM_WEIGHT),
-    )
-
-
-def balance_parameter(balance: float) -> MetaParameter:
-    """Return a signed log ratio between two weights."""
-    return MetaParameter(
-        jnp.asarray(balance, dtype=jnp.float64), lower=-MAXIMUM_BALANCE, upper=MAXIMUM_BALANCE
     )
 
 

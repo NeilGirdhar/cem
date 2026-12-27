@@ -3,7 +3,7 @@
 import math
 from dataclasses import dataclass, field
 
-from cem.sip.parameters import MAXIMUM_BALANCE, MAXIMUM_WEIGHT, MINIMUM_WEIGHT
+from cem.sip.parameters import MAXIMUM_WEIGHT, MINIMUM_WEIGHT
 
 
 def _check_range(name: str, value: float, lower: float, upper: float) -> None:
@@ -15,23 +15,14 @@ def _check_range(name: str, value: float, lower: float, upper: float) -> None:
 
 @dataclass(frozen=True, kw_only=True)
 class PurificationSettings:
-    """Hidden-layer widths for a prediction map and its witnesses, and the witness weights.
+    """Hidden-layer widths for a prediction map and its witnesses.
 
-    The damping balance b divides the confounding objective between the integral and proportional
-    objectives: for causal gain g (see `SIPAgentSettings`), the integral objective gets weight
-    g exp(-b / 2) and the proportional objective g exp(b / 2). So b is the log ratio of the
-    proportional weight to the integral weight, and the gain is the two weights' geometric mean.
-    The balance is a metaparameter, so it must start within its bounds. See
-    `sip-prediction-purification` in the thesis.
+    See `sip-prediction-purification` in the thesis.
     """
 
     prediction_hidden_features: int | tuple[int, ...] = ()
     integral_witness_hidden_features: int | tuple[int, ...] = ()
     proportional_witness_hidden_features: int | tuple[int, ...] = ()
-    damping_balance: float = 0.0
-
-    def __post_init__(self) -> None:
-        _check_range("damping_balance", self.damping_balance, -MAXIMUM_BALANCE, MAXIMUM_BALANCE)
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -53,7 +44,6 @@ class TDSettings(PurificationSettings):
     fixed_uncertainty_weight: bool = False
 
     def __post_init__(self) -> None:
-        super().__post_init__()
         _check_range("uncertainty_weight", self.uncertainty_weight, 0.0, MAXIMUM_WEIGHT)
 
 
@@ -79,12 +69,15 @@ class SIPAgentSettings:
     rather than learned.
 
     The causal gain is how strongly every circuit's prediction responds to the confounding its
-    witnesses detect: each witness objective's weight at a neutral damping balance. Any positive
-    gain drives the prediction to the same causal answer, since the integral witness accumulates
-    until the instrument-predictable residual is gone, so the gain sets only how fast it gets
-    there. Like a learning rate, too small a gain leaves purification unfinished within a training
-    budget, and too large a gain makes the correction overshoot and oscillate. At one, a unit of
-    detected confounding pushes the prediction as hard as a unit of reconstruction error.
+    witnesses detect: the weight of both the integral and the proportional witness objective. Any
+    positive gain drives the prediction to the same causal answer, since the integral witness
+    accumulates until the instrument-predictable residual is gone, so the gain sets only how fast
+    it gets there. Like a learning rate, too small a gain leaves purification unfinished within a
+    training budget, and too large a gain makes the correction overshoot and oscillate. At one, a
+    unit of detected confounding pushes the prediction as hard as a unit of reconstruction error.
+    The two objectives share the gain because shifting weight between them helps no circuit
+    enough to justify a setting: more integral weight makes purification oscillate and then
+    diverge, and more proportional weight leaves more of the penalty's bias.
 
     The curiosity and tracking weights scale each sensation's curiosity and tracking values where
     they enter the reward observation, relative to environment reward, whose weight is one. So each
