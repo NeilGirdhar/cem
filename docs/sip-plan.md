@@ -78,7 +78,7 @@ SIP's metaparameters are the weights that no principle fixes. Each is a fixed se
 
 | Where it acts | Metaparameter | Setting | Default | Learned against |
 | --- | --- | --- | --- | --- |
-| Emitter credit | Mean shrinkage weight | `Credit.mean_shrinkage` | 1 | A bound on the raw mean's expected square |
+| Emitter credit | Mean shrinkage weight | `Credit.mean_shrinkage` | 1 | Fixed; instrument centring should replace it |
 | Emitter credit | Precision shrinkage weight ρ | `Credit.precision_shrinkage` | 0.025 | A band on the raw precision's log |
 | TD-error circuit | Uncertainty weight | `TDSettings.uncertainty_weight` | 1 | Calibration of the predicted variance |
 | Agent drives | Curiosity weight | `SIPAgentSettings.curiosity_weight` | 1 | Long-run environment reward |
@@ -93,9 +93,37 @@ Each circuit metaparameter learns like the witness multiplier: a signal measured
 stopped drives it on a slower timescale than the circuit's own parameters, and it stops moving
 where the signal is zero. Running averages are written $\bar{x}$ and the meta learning rate $η$.
 
-- **Mean shrinkage weight $λ_μ ≥ 0$.** Constraint $\overline{μ^2} ≤ B_μ$, with $B_μ ≈ 1$. Update
-  $λ_μ ← \max(0, λ_μ + η(\overline{μ^2} - B_μ))$, so the weight is zero while the mean stays
-  inside the bound.
+- **Mean shrinkage weight $λ$: fixed at 1 until instrument centring replaces it.** Mean shrinkage
+  exists to centre the inherited instrument, which tracks the raw observation. The noise top-up
+  counts a steady offset in the instrument as an experiment, so the emitter injects too little
+  noise. Once the squared offset reaches the desired variance, it injects none, and the goal's slope
+  is no longer measured.
+
+  Shrinkage is a poor way to centre the instrument, because an action or a gain can need a steady
+  nonzero mean. Shrinkage pulls it away from that value, and the offset that remains still reaches
+  the instrument.
+
+  _Instrument centring_ removes the offset from the instrument's training target instead. An
+  expected observation map reads the predictor substrate $s$ and fits $c(s)$ to the raw mean $μ$
+  with the loss $γ(μ - c(s))^2/2$. The instrument map then fits $\mathcal{N}(μ - c(s), 1/κ)$ in
+  place of $\mathcal{N}(μ, 1/κ)$. Every target is held fixed, and $c(s)$ enters no outgoing message.
+  It reads the substrate because one feature can have a different mean in each context, and the
+  parents' gains reveal the context to the instrument map.
+
+  Learning $λ$ instead did not pay off. We trained a parentless three-channel emitter at unit gain
+  and fixed precision, on a goal with curvature 4, a goal with curvature 1, and no goal:
+
+    - Learning $λ$ from the size of the mean, by descending $γ(λ(1 + κμ^2) - \log λ)/2$, is
+      unstable: a large mean justifies weaker shrinkage. With the strong goal's target at 2, its
+      channel's mean wandered over 1.6–3.7, against 0.43 with $λ = 1$. Subtracting the instrument's
+      steady offset made it stable at 1.00, with 0.59 for $λ = 1$.
+    - Shrinking the instrument's part of the mean at full strength and learning $λ$ only for the
+      rest still ran away in 7 of 9 runs.
+    - Learning that $λ$ from whether a larger mean improves the goal was stable in all 45 runs, but
+      gained little: a mean of ±0.77 against ±0.59 for a target that switches between ±2.
+
+  These goals have a target observation, as an action can. They do not show what a sensation or a
+  prospect needs.
 
 - **Precision shrinkage weight $ρ ≥ 0$.** Constraint $\overline{|\log κ|} ≤ L$, with $L ≈ \log 10$,
   wide enough to hold a real goal curvature. Update $ρ ← \max(0, ρ + η(\overline{|\log κ|} - L))$.
@@ -175,10 +203,17 @@ Steps:
   so it is now a fixed causal gain of 1 in the agent settings (see above).
 - [x] Sweep the balance. It is fixed at 0, so the causal gain weights both witness objectives
   (see above).
-- [ ] Learn the shrinkage weights; check experiment 11.
+- [ ] Test instrument centring without mean shrinkage, at fixed raw precision. Check that a channel
+  without a goal does not drift, that an action with a steady nonzero optimum reaches it and keeps
+  its injected noise, that a sensation's offset and scale stay bounded while its children learn to
+  read it, and that the instrument averages zero within each context when the parents' gains differ
+  between contexts.
+- [ ] If it holds, replace mean shrinkage with instrument centring in the emitter. If only
+  sensations or prospects drift, keep a small fixed weight for them.
+- [ ] Find why raw precision collapses toward zero when the observation map's precision trains
+  against its own experiments. It happens with fixed and learned mean shrinkage weights.
+- [ ] Learn the precision shrinkage weight; check experiment 11, which measures precision only.
 - [ ] Learn the curiosity and tracking weights in the full agent.
-- [ ] Update the thesis: the causal gain replaces `DampingWeight`, the prior precision
-  is one, and each metaparameter's meta-loss.
 
 ## Tests
 
