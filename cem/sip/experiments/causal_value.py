@@ -192,7 +192,8 @@ class CausalValueSolver(Solver[CausalValueProblem]):
 
     Like the mismatch circuit's purification experiments, it uses SGD, because Adam's
     normalization and momentum defeat the proportional witness's damping. The uncertainty weight
-    scales the TD-error circuit's uncertainty loss.
+    scales the TD-error circuit's uncertainty loss. An uncertainty weight that starts at one can
+    delay purification, so the training budget leaves time for it to finish.
     """
 
     _: KW_ONLY
@@ -200,7 +201,7 @@ class CausalValueSolver(Solver[CausalValueProblem]):
     purify: bool = bool_field(default=True)
     uncertainty_weight: float = eqx.field(static=True, default=1.0)
     fixed_uncertainty_weight: bool = eqx.field(static=True, default=False)
-    training_examples: int = int_field(default=4096, domain=IntDistribution(1, 1 << 16, log=True))
+    training_examples: int = int_field(default=16384, domain=IntDistribution(1, 1 << 16, log=True))
     training_batch_size: int = int_field(default=64, domain=IntDistribution(1, 1 << 10, log=True))
     learning_rate: float = float_field(
         default=0.003, domain=FloatDistribution(1e-4, 1.0, log=True), optimize=True

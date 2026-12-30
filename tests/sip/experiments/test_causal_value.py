@@ -19,10 +19,10 @@ _SEEDS = 2
 # Reconstruction's slope lies within about 0.01 of the linear TD fixed point in every seed of five.
 _TD_FIXED_POINT = 0.05
 # Without the uncertainty loss, or with an adaptive weight, purification's slope lies within about
-# 0.18 of the causal slope in every seed of five; integral purification keeps it oscillating about
+# 0.07 of the causal slope in every seed of five; integral purification keeps it oscillating about
 # the effect.
-_CAUSAL = 0.2
-# With it, the slope stalls between 0.95 and 0.98 in every seed of five.
+_CAUSAL = 0.1
+# With it, the slope stalls between 0.94 and 0.97 in every seed of five.
 _STALLED = (0.85, 1.1)
 # The adaptive weight ends at zero in every seed of five.
 _VANISHED = 0.01
