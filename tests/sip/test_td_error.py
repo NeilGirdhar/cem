@@ -6,7 +6,7 @@ import equinox as eqx
 import jax
 import jax.numpy as jnp
 import pytest
-from efax import NormalNP, NormalPP
+from efax import NormalNP, NormalPP, NormalVP
 from jax import tree
 from tjax import JaxRealArray, RngStream
 
@@ -175,6 +175,7 @@ def test_uncertainty_weight_scales_uncertainty_loss(
         out.reconstruction_loss
         + out.uncertainty_loss
         + uncertainty_weight * jnp.sum(out.calibration_excess)
+        + out.variance_scale_loss
         + out.objectives.loss
     )
     assert out.loss == pytest.approx(float(expected))
@@ -373,6 +374,44 @@ def test_uncertainty_weights_learn_from_their_own_channels(
 
     broad, narrow = eqx.filter_grad(loss_fn)(td).uncertainty_weight.value
     assert broad < 0.0 < narrow
+
+
+def test_witness_residuals_are_in_units_of_each_channels_scale(
+    streams: Mapping[str, RngStream],
+) -> None:
+    """A channel's mean residual shrinks by its scale's root, and its variance residual by it."""
+    td = _td_error(2, streams)
+    td = eqx.tree_at(lambda m: m.variance_scale.value, td, jnp.log(jnp.asarray([4.0, 1.0])))
+    target = NormalVP(jnp.asarray([3.0, 3.0]), jnp.asarray([2.0, 2.0]))
+    prediction = NormalVP(jnp.asarray([1.0, 1.0]), jnp.asarray([2.0, 2.0]))
+    residuals = td._scaled_residuals(target, prediction)  # ruff: ignore[private-member-access]
+    assert jnp.allclose(residuals, jnp.asarray([[1.0, 1.0], [2.0, 4.0]]))
+
+
+def test_variance_scale_descends_to_the_predicted_variance(
+    streams: Mapping[str, RngStream],
+) -> None:
+    """The scale rises below the predicted variance and falls above it, and trains nothing else."""
+    td = _with_variance(_td_error(2, streams), 3.0)
+    state = eqx.nn.State(td)
+    delayed = td.prediction_map.infer(state.get(td.last_predictor_index).observation)
+    variance = delayed.to_variance_parametrization().variance
+
+    def gradients(scale: JaxRealArray, *, scale_loss_only: bool) -> TDError:
+        def loss_fn(m: TDError) -> JaxRealArray:
+            state = eqx.nn.State(td)
+            _, out = m.step(**_inputs(2), state=state, streams=streams, inference=True)
+            return out.variance_scale_loss if scale_loss_only else out.loss
+
+        return eqx.filter_grad(loss_fn)(
+            eqx.tree_at(lambda m: m.variance_scale.value, td, jnp.log(scale))
+        )
+
+    either_side = gradients(variance * jnp.asarray([0.5, 2.0]), scale_loss_only=False)
+    low, high = either_side.variance_scale.value
+    assert low < 0.0 < high
+    settled = gradients(variance, scale_loss_only=True)
+    assert all(jnp.allclose(leaf, 0.0) for leaf in tree.leaves(settled))
 
 
 def test_calibration_excess_without_witnesses_is_the_variance_ratio(

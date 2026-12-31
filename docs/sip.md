@@ -26,7 +26,9 @@ Circuit sub-modules:
   `witness_objectives` combines them: the confounding objective is the sum of the integral and
   proportional objectives, scaled by the causal gain. The proportional term damps purification
   without moving its resting point.
-- `TDError` — Gaussian bootstrap value error with uncertainty penalty.
+- `TDError` — Gaussian bootstrap value error with uncertainty penalty. Its witnesses read residuals
+  in units of each reward channel's variance scale, a learned estimate of its typical predicted
+  variance, so that a broad prediction does not make purification unstable.
 - `Emitter` — forward dynamics: observation map, instrument map, noise top-up, injection.
 - `inherit_instrument`, `instrument_loss` — the first-stage instrument map and the
   gain-gated cross-entropy that fits it to the raw observation.

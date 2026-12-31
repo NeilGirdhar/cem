@@ -18,14 +18,13 @@ from cem.sip.experiments.scenarios import ConfoundedRewardScenario
 _SEEDS = 2
 # Reconstruction's slope lies within about 0.01 of the linear TD fixed point in every seed of five.
 _TD_FIXED_POINT = 0.05
-# Without the uncertainty loss, or with an adaptive weight, purification's slope lies within about
-# 0.07 of the causal slope in every seed of five; integral purification keeps it oscillating about
-# the effect.
+# Without the uncertainty loss, or with an adaptive weight, purification's slope ends
+# within about 0.03 of the causal slope in every seed of five.
 _CAUSAL = 0.1
-# With it, the slope stalls between 0.94 and 0.97 in every seed of five.
-_STALLED = (0.85, 1.1)
-# The adaptive weight ends at zero in every seed of five.
-_VANISHED = 0.01
+# With it, the slope stalls between 0.85 and 0.88 in every seed of five.
+_STALLED = (0.75, 1.0)
+# The adaptive weight ends below 0.01 in every seed of five.
+_VANISHED = 0.02
 
 
 def test_causal_value_experiment_is_registered() -> None:
@@ -52,7 +51,7 @@ def test_purification_reaches_the_causal_value_only_without_the_uncertainty_loss
     """Reconstruction settles at the confounded TD fixed point; purification moves toward β.
 
     Without the uncertainty loss, purification reaches the prospect's causal effect. With it,
-    purification stalls about halfway, and the confounding objective stays positive. An adaptive
+    purification stalls well short of it, and the confounding objective stays positive. An adaptive
     weight falls to zero, so purification reaches β.
     """
     experiment = CausalValueExperiment(seeds=_SEEDS)

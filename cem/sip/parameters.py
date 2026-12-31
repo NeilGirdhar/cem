@@ -46,7 +46,7 @@ class MetaParameter(LearnableParameter[JaxRealArray]):
 
 
 class LogWeightParameter(MetaParameter):
-    """A positive weight stored as its log, so that each meta-update scales it by a factor.
+    """A positive weight or scale stored as its log, so that each meta-update multiplies it.
 
     A weight whose natural range spans orders of magnitude takes steps proportional to its size,
     and it cannot reach zero and stop there.
@@ -66,8 +66,8 @@ def multiplier_parameter(weight: float | JaxRealArray) -> MetaParameter:
     return MetaParameter(jnp.asarray(weight, dtype=jnp.float64), lower=0.0, upper=MAXIMUM_WEIGHT)
 
 
-def log_weight_parameter(weight: float) -> LogWeightParameter:
-    """Return a positive weight stored as its log."""
+def log_weight_parameter(weight: float | JaxRealArray) -> LogWeightParameter:
+    """Return a positive weight, or an array of them, stored as its log."""
     return LogWeightParameter(
         jnp.log(jnp.asarray(weight, dtype=jnp.float64)),
         lower=math.log(MINIMUM_WEIGHT),

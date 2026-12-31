@@ -82,6 +82,7 @@ class CausalValueModel(TDTrajectoryModel):
             witnesses=td_error.witnesses,
             discount=td_error.discount,
             uncertainty_weight=td_error.uncertainty_weight,
+            variance_scale=td_error.variance_scale,
             fixed_uncertainty_weight=td_error.fixed_uncertainty_weight,
             scenario=scenario,
             purify=purify,
@@ -193,7 +194,9 @@ class CausalValueSolver(Solver[CausalValueProblem]):
     Like the mismatch circuit's purification experiments, it uses SGD, because Adam's
     normalization and momentum defeat the proportional witness's damping. The uncertainty weight
     scales the TD-error circuit's uncertainty loss. An uncertainty weight that starts at one can
-    delay purification, so the training budget leaves time for it to finish.
+    delay purification, so the training budget leaves time for it to finish. The variance scale here
+    is about five, which slows the witnesses' correction in proportion, and the learning rate makes
+    up for it.
     """
 
     _: KW_ONLY
@@ -204,7 +207,7 @@ class CausalValueSolver(Solver[CausalValueProblem]):
     training_examples: int = int_field(default=16384, domain=IntDistribution(1, 1 << 16, log=True))
     training_batch_size: int = int_field(default=64, domain=IntDistribution(1, 1 << 10, log=True))
     learning_rate: float = float_field(
-        default=0.003, domain=FloatDistribution(1e-4, 1.0, log=True), optimize=True
+        default=0.05, domain=FloatDistribution(1e-4, 1.0, log=True), optimize=True
     )
     meta_learning_rate: float = float_field(
         default=0.01, domain=FloatDistribution(1e-6, 1.0, log=True)

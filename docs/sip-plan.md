@@ -201,6 +201,25 @@ Steps:
       reconstruction alone, fixes this: the weight ends at zero, and the slope reaches 1.34–1.68,
       as without the loss (1.44–1.68), against 0.96–0.98 with the fixed weight. Experiments 14 and
       16 are unchanged, since their witnesses are inactive.
+- [x] Scale the TD-error circuit's witness residuals. Reconstruction divides its residuals by the
+  predicted variance $σ^2$, but the witnesses read raw residuals, so purification's loop gain grew
+  with the variance. With live witnesses and a channel starting at a variance of 100, training
+  diverged at fixed uncertainty weights of 0 and 1, and an adaptive weight overshot to about 217.
+  Each channel now divides its mean residual by $\sqrt{c}$ and its variance residual by $c$, where
+  $c$ learns by descending $\log c + σ^2 / c$ with $σ^2$ held fixed. The weight then peaks near 14,
+  and both channels end calibrated. The scale is constant across contexts, since one that varied
+  with the predictor could correlate with the confounder.
+    - Experiments 14 and 16 are unchanged, since their witnesses are inactive.
+    - In experiment 15, $c ≈ 5$, which slows purification about fivefold at the same learning rate.
+      Raising the rate from 0.003 to 0.05 makes up for it: with an adaptive weight, the slope ends
+      at 1.47–1.49 over five seeds, without overshooting. SGD stays stable up to a rate of 0.2 and
+      diverges at 0.4.
+    - Under Adam at the agent's rate of 0.003, experiment 15's slope averages 1.50–1.52 late in
+      training. It cycles with a standard deviation of 0.05, against 0.17 with raw residuals and
+      0.01 without momentum.
+- [ ] Test Adam without momentum in the full agent.
+- [ ] Check whether the mismatch circuit, whose witnesses also read raw residuals, needs the same
+  scaling.
 - [x] Try learning the causal weight from its use of the norm budget. It destabilized purification,
   so it is now a fixed causal gain of 1 in the agent settings (see above).
 - [x] Sweep the balance. It is fixed at 0, so the causal gain weights both witness objectives
@@ -235,6 +254,6 @@ Not blockers; record so they are not lost:
 - [ ] Learn pseudo-rewards maximally controllable by specific intentions from environment reward,
   curiosity, and tracking. See “Controllable pseudo-rewards” in the thesis TODO.
 - [ ] Find why the uncertainty loss stalls TD purification. In experiment 15, purification
-  reaches the causal value slope of 1.5 without the uncertainty loss but stalls near 0.96 with it,
-  while the confounding objective stays positive. Check whether the variance residual, which the
-  loss's downward variance bias keeps positive, consumes the integral witness's norm budget.
+  approaches the causal value slope of 1.5 without the uncertainty loss but stalls near 0.87 with
+  it, while the confounding objective stays positive. Check whether the variance residual, which
+  the loss's downward variance bias keeps positive, consumes the integral witness's norm budget.

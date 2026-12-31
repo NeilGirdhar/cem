@@ -79,6 +79,7 @@ class ReturnMomentsModel(TDTrajectoryModel):
             witnesses=td_error.witnesses,
             discount=td_error.discount,
             uncertainty_weight=td_error.uncertainty_weight,
+            variance_scale=td_error.variance_scale,
             fixed_uncertainty_weight=td_error.fixed_uncertainty_weight,
             scenario=scenario,
         )

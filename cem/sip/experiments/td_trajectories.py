@@ -10,7 +10,7 @@ from tjax import JaxRealArray, RngStream
 from cem.framework.graph import FixedParameter, Model
 from cem.npn.gaussian import GaussianNeuralProjection
 from cem.sip.messages import InstrumentedMessage
-from cem.sip.parameters import MetaParameter
+from cem.sip.parameters import LogWeightParameter, MetaParameter
 from cem.sip.td_error import TDError, TDErrorOutputs
 from cem.sip.witness import Witnesses
 
@@ -27,6 +27,7 @@ class TDTrajectoryModel(Model):
     witnesses: Witnesses
     discount: FixedParameter[JaxRealArray]
     uncertainty_weight: MetaParameter
+    variance_scale: LogWeightParameter
     fixed_uncertainty_weight: bool = eqx.field(static=True)
 
     def td_error(self) -> TDError:
@@ -36,6 +37,7 @@ class TDTrajectoryModel(Model):
             witnesses=self.witnesses,
             discount=self.discount,
             uncertainty_weight=self.uncertainty_weight,
+            variance_scale=self.variance_scale,
             last_predictor_index=eqx.nn.StateIndex(
                 InstrumentedMessage.initial(self.prediction_map.in_features)
             ),

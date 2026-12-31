@@ -12,7 +12,12 @@ from cem.framework.graph import FixedParameter
 from cem.npn.gaussian import GaussianNeuralProjection
 from cem.sip.losses import SIPLossOutputs
 from cem.sip.messages import InstrumentedMessage, variance_from_precision
-from cem.sip.parameters import MetaParameter, multiplier_parameter
+from cem.sip.parameters import (
+    LogWeightParameter,
+    MetaParameter,
+    log_weight_parameter,
+    multiplier_parameter,
+)
 from cem.sip.settings import TDSettings
 from cem.sip.witness import Witnesses, WitnessObjectives, witness_residuals
 
@@ -24,6 +29,7 @@ class TDErrorOutputs(SIPLossOutputs):
     reconstruction_loss: JaxRealArray  # scalar
     uncertainty_loss: JaxRealArray  # scalar; the weighted sum of the predicted variances
     calibration_excess: JaxRealArray  # shape (n,)
+    variance_scale_loss: JaxRealArray  # scalar; fits the variance scales alone
     objectives: WitnessObjectives
 
     @property
@@ -60,13 +66,21 @@ class TDError(eqx.Module):
     it is too narrow. Since any positive weight makes the variance too narrow, each weight falls to
     zero once its channel's prediction settles. Measuring against reconstruction alone would let
     the weights fight purification, whose variance residual can settle the variance elsewhere.
-    See `sip-td-error-circuit` in the thesis.
+
+    The witnesses read each channel's residuals in units of its variance scale, a learned estimate
+    of its typical predicted variance. Reconstruction divides its residuals by the predicted
+    variance, so with raw residuals the witnesses would push harder, relative to reconstruction,
+    the broader the prediction, until purification diverged. The scale is one number per channel
+    rather than the variance of each prediction, because a scale that changed with the predictor
+    could correlate with the confounder and bias the causal prediction. See `sip-td-error-circuit`
+    in the thesis.
     """
 
     prediction_map: GaussianNeuralProjection
     witnesses: Witnesses
     discount: FixedParameter[JaxRealArray]  # scalar
     uncertainty_weight: MetaParameter  # shape (n,), nonnegative
+    variance_scale: LogWeightParameter  # shape (n,)
     last_predictor_index: eqx.nn.StateIndex[InstrumentedMessage]
     fixed_uncertainty_weight: bool = eqx.field(static=True, default=False)
 
@@ -99,6 +113,7 @@ class TDError(eqx.Module):
             uncertainty_weight=multiplier_parameter(
                 jnp.full(n, td_settings.uncertainty_weight, dtype=jnp.float64)
             ),
+            variance_scale=log_weight_parameter(jnp.ones(n, dtype=jnp.float64)),
             last_predictor_index=eqx.nn.StateIndex(InstrumentedMessage.initial(predictor_features)),
             fixed_uncertainty_weight=td_settings.fixed_uncertainty_weight,
         )
@@ -119,7 +134,8 @@ class TDError(eqx.Module):
         the target mean and the delayed prediction mean as advantage, and save the current
         predictor for the next step. Reward features have unit gain. The uncertainty loss
         weights each channel's delayed variance by that channel's uncertainty weight. Unless the
-        weights are fixed, the loss adds their meta-loss, summed over channels.
+        weights are fixed, the loss adds their meta-loss, summed over channels. The loss also fits
+        the variance scales.
         """
         delayed = state.get(self.last_predictor_index)
         delayed_prediction = self._predict(delayed.observation)
@@ -133,7 +149,7 @@ class TDError(eqx.Module):
         def score(prediction: NormalVP) -> tuple[JaxRealArray, WitnessObjectives]:
             """Return the reconstruction loss and witness objectives of a delayed prediction."""
             objectives = self.witnesses.score(
-                witness_residuals(moments.bootstrap, prediction),
+                self._scaled_residuals(moments.bootstrap, prediction),
                 integral_witness=integral,
                 proportional_witness=proportional,
                 gain=None,
@@ -143,7 +159,8 @@ class TDError(eqx.Module):
         reconstruction_loss, objectives = score(moments.delayed)
         uncertainty_loss = jnp.vecdot(self.uncertainty_weight.setting, moments.delayed.variance)
         calibration_excess = self._calibration_excess(moments.delayed, score)
-        loss = reconstruction_loss + uncertainty_loss
+        variance_scale_loss = self._variance_scale_loss(moments.delayed)
+        loss = reconstruction_loss + uncertainty_loss + variance_scale_loss
         if not self.fixed_uncertainty_weight:
             loss += jnp.vecdot(self.uncertainty_weight.value, calibration_excess)
 
@@ -156,9 +173,30 @@ class TDError(eqx.Module):
             reconstruction_loss=reconstruction_loss,
             uncertainty_loss=uncertainty_loss,
             calibration_excess=calibration_excess,
+            variance_scale_loss=variance_scale_loss,
             objectives=objectives,
             loss=loss + objectives.loss,
         )
+
+    def _scaled_residuals(self, target: NormalVP, prediction: NormalVP) -> JaxRealArray:
+        """Return the witness residuals in units of each channel's variance scale, shape (n, 2).
+
+        The mean residual is divided by the scale's square root and the variance residual by the
+        scale.
+        """
+        scale = self.variance_scale.weight
+        return witness_residuals(target, prediction) / jnp.stack([jnp.sqrt(scale), scale], axis=-1)
+
+    def _variance_scale_loss(self, delayed: NormalVP) -> JaxRealArray:
+        """Return the loss that fits each scale c to its channel's mean predicted variance.
+
+        The loss Σ_i (log c_i + σ²_i / c_i), with σ²_i held fixed, is least where c_i is the mean
+        of σ²_i. A variance far above its scale gives a large gradient, so the scale catches up
+        with a prediction that broadens before the witnesses' push on it can grow.
+        """
+        log_scale = self.variance_scale.value
+        variance = jax.lax.stop_gradient(delayed.variance)
+        return jnp.sum(log_scale + variance * jnp.exp(-log_scale))
 
     @staticmethod
     def _calibration_excess(
