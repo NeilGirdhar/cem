@@ -22,8 +22,8 @@ class TDErrorOutputs(SIPLossOutputs):
 
     advantage: JaxRealArray  # shape (n,); outgoing TD-error mean signal
     reconstruction_loss: JaxRealArray  # scalar
-    uncertainty_loss: JaxRealArray  # scalar
-    calibration_excess: JaxRealArray  # scalar
+    uncertainty_loss: JaxRealArray  # scalar; the weighted sum of the predicted variances
+    calibration_excess: JaxRealArray  # shape (n,)
     objectives: WitnessObjectives
 
     @property
@@ -44,26 +44,29 @@ class TDError(eqx.Module):
 
     The uncertainty loss frees a broad prediction from the variance trap, where reconstruction's
     variance gradient vanishes, but it biases a calibrated prediction's variance down. Adapting the
-    uncertainty weight keeps the first without the second. Its signal is the calibration excess,
-    the natural-gradient push that the circuit's other losses, reconstruction and the confounding
-    objective, exert on the predicted variance σ²:
+    uncertainty weight keeps the first without the second. Each reward channel has its own weight,
+    so a channel that is still too broad keeps its pressure without biasing one that has settled.
+    The loss is Σ_i k_unc,i σ²_i for channel i's weight k_unc,i and predicted variance σ²_i.
 
-        e = -2 σ² ∂(L_rec + L_conf)/∂σ².
+    Each weight's signal is its channel's calibration excess, the natural-gradient push that the
+    circuit's other losses, reconstruction and the confounding objective, exert on σ²_i:
+
+        ρ_i = -2 σ²_i ∂(L_rec + L_conf)/∂σ²_i.
 
     Its conditional mean is zero at the variance those losses settle at, negative where the
     prediction is broader, and positive where it is narrower. With reconstruction alone, it is
-    ((μ_boot - μ)² + σ²_boot) / σ² - 1. The weight descends the meta-loss ω e for weight ω and
-    calibration excess e, held fixed, so it grows while the prediction is too broad and falls while
-    it is too narrow. Since any positive weight makes the variance too narrow, the weight falls to
-    zero once the prediction settles. Measuring against reconstruction alone would let the weight
-    fight purification, whose variance residual can settle the variance elsewhere. See
-    `sip-td-error-circuit` in the thesis.
+    ((μ_boot,i - μ_i)² + σ²_boot,i) / σ²_i - 1. The weights descend the meta-loss Σ_i k_unc,i ρ_i,
+    with ρ_i held fixed, so each grows while its channel's prediction is too broad and falls while
+    it is too narrow. Since any positive weight makes the variance too narrow, each weight falls to
+    zero once its channel's prediction settles. Measuring against reconstruction alone would let
+    the weights fight purification, whose variance residual can settle the variance elsewhere.
+    See `sip-td-error-circuit` in the thesis.
     """
 
     prediction_map: GaussianNeuralProjection
     witnesses: Witnesses
     discount: FixedParameter[JaxRealArray]  # scalar
-    uncertainty_weight: MetaParameter  # scalar, nonnegative
+    uncertainty_weight: MetaParameter  # shape (n,), nonnegative
     last_predictor_index: eqx.nn.StateIndex[InstrumentedMessage]
     fixed_uncertainty_weight: bool = eqx.field(static=True, default=False)
 
@@ -93,7 +96,9 @@ class TDError(eqx.Module):
                 streams=streams,
             ),
             discount=FixedParameter(jnp.asarray(discount, dtype=jnp.float64)),
-            uncertainty_weight=multiplier_parameter(td_settings.uncertainty_weight),
+            uncertainty_weight=multiplier_parameter(
+                jnp.full(n, td_settings.uncertainty_weight, dtype=jnp.float64)
+            ),
             last_predictor_index=eqx.nn.StateIndex(InstrumentedMessage.initial(predictor_features)),
             fixed_uncertainty_weight=td_settings.fixed_uncertainty_weight,
         )
@@ -112,9 +117,9 @@ class TDError(eqx.Module):
         Evaluate the prediction and both witnesses on the stored predictor so the witnesses test
         the instruments associated with the prediction being scored. Return the difference between
         the target mean and the delayed prediction mean as advantage, and save the current
-        predictor for the next step. Reward features have unit gain. The loss weights the
-        uncertainty loss by the uncertainty weight and, unless that weight is fixed, adds its
-        meta-loss.
+        predictor for the next step. Reward features have unit gain. The uncertainty loss
+        weights each channel's delayed variance by that channel's uncertainty weight. Unless the
+        weights are fixed, the loss adds their meta-loss, summed over channels.
         """
         delayed = state.get(self.last_predictor_index)
         delayed_prediction = self._predict(delayed.observation)
@@ -136,11 +141,11 @@ class TDError(eqx.Module):
             return jnp.sum(moments.bootstrap.cross_entropy(prediction)), objectives
 
         reconstruction_loss, objectives = score(moments.delayed)
-        uncertainty_loss = jnp.sum(moments.delayed.variance)
+        uncertainty_loss = jnp.vecdot(self.uncertainty_weight.setting, moments.delayed.variance)
         calibration_excess = self._calibration_excess(moments.delayed, score)
-        loss = reconstruction_loss + self.uncertainty_weight.setting * uncertainty_loss
+        loss = reconstruction_loss + uncertainty_loss
         if not self.fixed_uncertainty_weight:
-            loss += self.uncertainty_weight.value * calibration_excess
+            loss += jnp.vecdot(self.uncertainty_weight.value, calibration_excess)
 
         advantage = moments.bootstrap.mean - moments.delayed.mean
 
@@ -160,7 +165,7 @@ class TDError(eqx.Module):
         delayed: NormalVP,
         score: Callable[[NormalVP], tuple[JaxRealArray, WitnessObjectives]],
     ) -> JaxRealArray:
-        """Return the calibration excess, averaged over channels, with gradients stopped."""
+        """Return each channel's calibration excess ρ, shape (n,), with gradients stopped."""
         mean = jax.lax.stop_gradient(delayed.mean)
         variance = jax.lax.stop_gradient(delayed.variance)
 
@@ -169,7 +174,7 @@ class TDError(eqx.Module):
             return reconstruction_loss + objectives.confounding_objective
 
         push = jax.grad(other_losses)(variance)
-        return jax.lax.stop_gradient(jnp.mean(-2.0 * variance * push))
+        return jax.lax.stop_gradient(-2.0 * variance * push)
 
     def _predict(self, predictor_observations: NormalNP) -> NormalNP:
         """Predict return with the predictor observations held fixed.

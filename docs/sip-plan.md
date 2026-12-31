@@ -79,8 +79,8 @@ SIP's metaparameters are the weights that no principle fixes. Each is a fixed se
 | Where it acts | Metaparameter | Setting | Default | Learned against |
 | --- | --- | --- | --- | --- |
 | Emitter credit | Mean shrinkage weight | `Credit.mean_shrinkage` | 1 | Fixed; instrument centring should replace it |
-| Emitter credit | Precision shrinkage weight ρ | `Credit.precision_shrinkage` | 0.025 | A band on the raw precision's log |
-| TD-error circuit | Uncertainty weight | `TDSettings.uncertainty_weight` | 1 | Calibration of the predicted variance |
+| Emitter credit | Precision shrinkage weight $λ_κ$ | `Credit.precision_shrinkage` | 0.025 | A band on the raw precision's log |
+| TD-error circuit | Uncertainty weights, one per reward channel | `TDSettings.uncertainty_weight` | 1 | Calibration of each channel's predicted variance |
 | Agent drives | Curiosity weight | `SIPAgentSettings.curiosity_weight` | 1 | Long-run environment reward |
 | Agent drives | Tracking weight | `SIPAgentSettings.tracking_weight` | 1 | Long-run environment reward |
 
@@ -125,8 +125,9 @@ where the signal is zero. Running averages are written $\bar{x}$ and the meta le
   These goals have a target observation, as an action can. They do not show what a sensation or a
   prospect needs.
 
-- **Precision shrinkage weight $ρ ≥ 0$.** Constraint $\overline{|\log κ|} ≤ L$, with $L ≈ \log 10$,
-  wide enough to hold a real goal curvature. Update $ρ ← \max(0, ρ + η(\overline{|\log κ|} - L))$.
+- **Precision shrinkage weight $λ_κ ≥ 0$.** Constraint $\overline{|\log κ|} ≤ L$, with
+  $L ≈ \log 10$, wide enough to hold a real goal curvature. Update
+  $λ_κ ← \max(0, λ_κ + η(\overline{|\log κ|} - L))$.
 
 - **Causal gain $g$: fixed.** It is how strongly a prediction responds to the confounding its
   witnesses detect. Any $g > 0$ drives the prediction to the same causal answer, because the
@@ -161,13 +162,14 @@ where the signal is zero. Running averages are written $\bar{x}$ and the meta le
   autocorrelation: negative (ringing) raises $b$, persistently positive (bias) lowers it, with a
   floor that keeps noise off the integral cliff.
 
-- **Uncertainty weight $ω ≥ 0$.** Calibration excess
-  $e = -2σ^2 ∂(L_\text{rec} + L_\text{conf})/∂σ^2$ for each step, the natural-gradient push of the
-  circuit's other losses on the variance. With reconstruction alone it is
+- **Uncertainty weights $k_\text{unc} ≥ 0$, one per reward channel.** Each scales its own channel's
+  variance and learns from its own channel's calibration excess, with no averaging over channels.
+  The excess is $ρ = -2σ^2 ∂(L_\text{rec} + L_\text{conf})/∂σ^2$ for each step, the natural-gradient
+  push of the circuit's other losses on the variance. With reconstruction alone it is
   $((μ_\text{boot} - μ)^2 + σ^2_\text{boot}) / σ^2 - 1$, whose conditional mean is zero when
-  calibrated and about $γ^2 - 1$ in the variance trap. Update $ω ← \max(0, ω - η e)$.
-  Any positive ω makes the variance too narrow, which makes $e$ positive, so ω needs no margin to
-  decay to zero.
+  calibrated and about $γ^2 - 1$ in the variance trap. Update
+  $k_\text{unc} ← \max(0, k_\text{unc} - η ρ)$. Any positive $k_\text{unc}$ makes the variance too
+  narrow, which makes $ρ$ positive, so $k_\text{unc}$ needs no margin to decay to zero.
 
 - **Curiosity and tracking weights, in log space.** Emitter credit on environment reward: perturb
   the log weight by $ε \sim \mathcal{N}(0, s^2)$ for a period and ascend

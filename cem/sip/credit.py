@@ -71,8 +71,9 @@ class CreditEmission(eqx.Module):
     `shrinkage_cotangent` is shrinkage credit in raw-mean coordinates: the descent cotangent of the
     mean shrinkage loss λ γ κ μ² / 2, for mean shrinkage weight λ, gain γ, raw precision κ, and
     raw mean μ. `precision_shrinkage_cotangent` is shrinkage credit in raw-precision coordinates:
-    the descent cotangent of the precision shrinkage loss ρ γ (κ - 1)² / 2, which pulls κ toward
-    one, so precision settles there where no experiment informs it.
+    the descent cotangent of the precision shrinkage loss λ_κ γ (κ - 1)² / 2, for precision
+    shrinkage weight λ_κ, which pulls κ toward one, so precision settles there where no experiment
+    informs it.
     `total_variance_loss` fits the goal moment map's expected total variance, ungated, to the
     expected square of the noised instrument mean. See `sip-credit-architecture` in the thesis.
     """

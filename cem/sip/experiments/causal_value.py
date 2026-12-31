@@ -115,7 +115,7 @@ class CausalValueModel(TDTrajectoryModel):
             confounding_objective=jnp.mean(
                 jnp.stack([output.confounding_objective for output in outputs])
             ),
-            uncertainty_weight=self.uncertainty_weight.value,
+            uncertainty_weight=self.uncertainty_weight.value[0],
         )
         return ModelResult(
             loss=jnp.mean(jnp.stack(losses)),

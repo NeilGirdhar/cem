@@ -91,14 +91,14 @@ agent derives connection widths from the environment and feature widths.
 
 The credit circuits need no settings: each goal credits the emission one step before it. Mismatch
 and TD settings select the prediction, integral witness, and proportional witness hidden widths. The
-TD settings also give the starting uncertainty weight and whether
-it adapts. The agent settings give the learning rate and meta learning rate, the discount, the
-causal gain, and the starting curiosity and tracking weights. `SIPModel` routes the agent's
-parameters at the agent's two learning rates. The causal gain is how strongly every prediction
-responds to the confounding its witnesses detect, and it weights the integral and proportional
-objectives alike; it sets how fast purification proceeds, not where it ends. By default, the maps
-have no hidden layers, the learning rate is
-0.003, the meta learning rate is 0.01, and the discount, causal gain, and other weights are one.
+TD settings also give the uncertainty weight that every reward channel starts at and whether the
+channels' weights adapt. The agent settings give the learning rate and meta learning rate, the
+discount, the causal gain, and the starting curiosity and tracking weights. `SIPModel` routes the
+agent's parameters at the agent's two learning rates. The causal gain is how strongly every
+prediction responds to the confounding its witnesses detect, and it weights the integral and
+proportional objectives alike; it sets how fast purification proceeds, not where it ends. By
+default, the maps have no hidden layers, the learning rate is 0.003, the meta learning rate is 0.01,
+and the discount, causal gain, and other weights are one.
 
 ## Target code layout
 

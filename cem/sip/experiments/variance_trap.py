@@ -64,7 +64,7 @@ class StatePredictionsTelemetry(Telemetry):
         return StatePredictions(
             means=prediction.mean[:, 0],
             variances=prediction.variance[:, 0],
-            uncertainty_weight=model.uncertainty_weight.value,
+            uncertainty_weight=model.uncertainty_weight.value[0],
         )
 
 

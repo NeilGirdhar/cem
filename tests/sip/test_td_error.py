@@ -165,14 +165,37 @@ def test_uncertainty_weight_scales_uncertainty_loss(
         causal_gain=1.0,
         streams=streams,
     )
-    _, out = td.step(**_inputs(2), state=eqx.nn.State(td), streams=streams, inference=True)
-    # The adaptive weight's meta-loss adds the weight times the calibration excess.
+    state = eqx.nn.State(td)
+    delayed = td.prediction_map.infer(state.get(td.last_predictor_index).observation)
+    variance = delayed.to_variance_parametrization().variance
+    _, out = td.step(**_inputs(2), state=state, streams=streams, inference=True)
+    assert out.uncertainty_loss == pytest.approx(float(uncertainty_weight * jnp.sum(variance)))
+    # The adaptive weights' meta-loss adds each weight times its channel's calibration excess.
     expected = (
         out.reconstruction_loss
-        + uncertainty_weight * (out.uncertainty_loss + out.calibration_excess)
+        + out.uncertainty_loss
+        + uncertainty_weight * jnp.sum(out.calibration_excess)
         + out.objectives.loss
     )
     assert out.loss == pytest.approx(float(expected))
+
+
+def test_each_uncertainty_weight_scales_only_its_own_channels_variance(
+    streams: Mapping[str, RngStream],
+) -> None:
+    """Weighting one channel presses on that channel's predicted variance and no other."""
+    td = _td_error(2, streams)
+    td = eqx.tree_at(lambda m: m.uncertainty_weight.value, td, jnp.asarray([0.0, 0.5]))
+    state = eqx.nn.State(td)
+
+    def loss_fn(m: TDError) -> JaxRealArray:
+        _, out = m.step(**_inputs(2), state=state, streams=streams, inference=True)
+        return out.uncertainty_loss
+
+    grads = eqx.filter_grad(loss_fn)(td)
+    unweighted, weighted = grads.prediction_map.layers[-1].bias_raw_variance.value
+    assert unweighted == 0.0
+    assert weighted > 0.0
 
 
 _WITNESS_MAPS = ("integral_map", "proportional_map")
@@ -286,16 +309,31 @@ def _with_variance(td: TDError, raw_variance: float) -> TDError:
     )
 
 
+def _with_silent_witnesses(td: TDError) -> TDError:
+    """Zero both witnesses' outputs, so that reconstruction alone sets the calibration excess."""
+    for name in _WITNESS_MAPS:
+        layer = getattr(td.witnesses, name).perceptron.layers[-1]
+        td = eqx.tree_at(
+            lambda m, name=name: (
+                getattr(m.witnesses, name).perceptron.layers[-1].weight.value,
+                getattr(m.witnesses, name).perceptron.layers[-1].bias.value,
+            ),
+            td,
+            (jnp.zeros_like(layer.weight.value), jnp.zeros_like(layer.bias.value)),
+        )
+    return td
+
+
 @pytest.mark.parametrize(("raw_variance", "too_broad"), [(10.0, True), (-6.0, False)])
 def test_adaptive_uncertainty_weight_descends_the_calibration_excess(
     streams: Mapping[str, RngStream], raw_variance: float, *, too_broad: bool
 ) -> None:
-    """The weight's gradient is the calibration excess, which is negative for a broad prediction.
+    """Each weight's gradient is its calibration excess, which is negative for a broad prediction.
 
-    The meta-loss reaches only the weight, so the prediction map's gradient is unchanged.
+    The meta-loss reaches only the weights, so the prediction map's gradient is unchanged.
     """
     # Discounting shrinks the inherited breadth, so the target is narrower than a broad prediction.
-    base = _with_variance(_td_error(2, streams, discount=0.5), raw_variance)
+    base = _with_silent_witnesses(_with_variance(_td_error(2, streams, discount=0.5), raw_variance))
 
     def gradient(*, adaptive: bool) -> tuple[TDError, JaxRealArray]:
         td = replace(base, fixed_uncertainty_weight=not adaptive)
@@ -310,29 +348,38 @@ def test_adaptive_uncertainty_weight_descends_the_calibration_excess(
 
     adaptive_grads, excess = gradient(adaptive=True)
     fixed_grads, _ = gradient(adaptive=False)
-    assert (excess < 0) == too_broad
-    assert adaptive_grads.uncertainty_weight.value == pytest.approx(float(excess))
-    assert fixed_grads.uncertainty_weight.value == 0.0
+    assert excess.shape == (2,)
+    assert jnp.all((excess < 0) == too_broad)
+    assert jnp.allclose(adaptive_grads.uncertainty_weight.value, excess)
+    assert jnp.allclose(fixed_grads.uncertainty_weight.value, 0.0)
     assert tree.all(
         tree.map(jnp.allclose, adaptive_grads.prediction_map, fixed_grads.prediction_map)
     )
 
 
+def test_uncertainty_weights_learn_from_their_own_channels(
+    streams: Mapping[str, RngStream],
+) -> None:
+    """Where one channel is too broad and the other too narrow, their weights move oppositely."""
+    td = _with_silent_witnesses(_with_variance(_td_error(2, streams, discount=0.5), 0.0))
+    td = eqx.tree_at(
+        lambda m: m.prediction_map.layers[-1].bias_raw_variance.value, td, jnp.asarray([10.0, -6.0])
+    )
+    state = eqx.nn.State(td)
+
+    def loss_fn(m: TDError) -> JaxRealArray:
+        _, out = m.step(**_inputs(2), state=state, streams=streams, inference=True)
+        return out.loss
+
+    broad, narrow = eqx.filter_grad(loss_fn)(td).uncertainty_weight.value
+    assert broad < 0.0 < narrow
+
+
 def test_calibration_excess_without_witnesses_is_the_variance_ratio(
     streams: Mapping[str, RngStream],
 ) -> None:
-    """With silent witnesses, the excess is the spread over the predicted variance, less one."""
-    td = _td_error(2, streams, discount=0.5)
-    for name in _WITNESS_MAPS:
-        layer = getattr(td.witnesses, name).perceptron.layers[-1]
-        td = eqx.tree_at(
-            lambda m, name=name: (
-                getattr(m.witnesses, name).perceptron.layers[-1].weight.value,
-                getattr(m.witnesses, name).perceptron.layers[-1].bias.value,
-            ),
-            td,
-            (jnp.zeros_like(layer.weight.value), jnp.zeros_like(layer.bias.value)),
-        )
+    """With silent witnesses, each excess is its channel's spread over its variance, less one."""
+    td = _with_silent_witnesses(_td_error(2, streams, discount=0.5))
     state = eqx.nn.State(td)
     inputs = _inputs(2)
     delayed = td._predict(state.get(td.last_predictor_index).observation)  # ruff: ignore[private-member-access]
@@ -340,5 +387,4 @@ def test_calibration_excess_without_witnesses_is_the_variance_ratio(
     moments = td._moments(inputs["reward_observation"], current, delayed)  # ruff: ignore[private-member-access]
     _, out = td.step(**inputs, state=state, streams=streams, inference=True)
     spread = jnp.square(moments.bootstrap.mean - moments.delayed.mean) + moments.bootstrap.variance
-    expected = jnp.mean(spread / moments.delayed.variance - 1.0)
-    assert out.calibration_excess == pytest.approx(float(expected))
+    assert jnp.allclose(out.calibration_excess, spread / moments.delayed.variance - 1.0)

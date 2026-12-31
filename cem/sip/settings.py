@@ -32,12 +32,13 @@ class MismatchSettings(PurificationSettings):
 
 @dataclass(frozen=True, kw_only=True)
 class TDSettings(PurificationSettings):
-    """Purification settings for the TD-error circuit, and its uncertainty weight.
+    """Purification settings for the TD-error circuit, and its starting uncertainty weight.
 
-    The uncertainty weight scales the uncertainty loss in the prediction's update. A weight of zero
-    removes it, which leaves the reconstruction loss to calibrate the predicted variance. The weight
-    starts at this value and learns from the calibration of the predicted variance (see `TDError`),
-    unless it is fixed. See `sip-td-uncertainty` in the thesis.
+    Each reward channel has its own uncertainty weight, which scales that channel's predicted
+    variance in the uncertainty loss. A weight of zero removes the loss, which leaves the
+    reconstruction loss to calibrate the variance. Every weight starts at this value and learns from
+    the calibration of its own channel's variance (see `TDError`), unless the weights are fixed.
+    See `sip-td-uncertainty` in the thesis.
     """
 
     uncertainty_weight: float = 1.0

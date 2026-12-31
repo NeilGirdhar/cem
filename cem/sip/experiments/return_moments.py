@@ -113,7 +113,7 @@ class ReturnMomentsModel(TDTrajectoryModel):
             reconstruction_loss=mean([output.reconstruction_loss for output in outputs]),
             uncertainty_loss=mean([output.uncertainty_loss for output in outputs]),
             confounding_objective=mean([output.confounding_objective for output in outputs]),
-            uncertainty_weight=self.uncertainty_weight.value,
+            uncertainty_weight=self.uncertainty_weight.value[0],
         )
         return ModelResult(
             loss=mean([output.loss for output in outputs]),

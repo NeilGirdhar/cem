@@ -58,8 +58,11 @@ class LogWeightParameter(MetaParameter):
         return jnp.exp(self.setting)
 
 
-def multiplier_parameter(weight: float) -> MetaParameter:
-    """Return a nonnegative weight, which can reach zero when its constraint is slack."""
+def multiplier_parameter(weight: float | JaxRealArray) -> MetaParameter:
+    """Return a nonnegative weight, or an array of them, each of which can reach zero.
+
+    A weight reaches zero when its constraint is slack.
+    """
     return MetaParameter(jnp.asarray(weight, dtype=jnp.float64), lower=0.0, upper=MAXIMUM_WEIGHT)
 
 

@@ -1099,7 +1099,7 @@ class PrecisionCreditScores:
 
     Precision credit's expected cotangent on the raw precision κ is E[-γ (q + κ c² / 2) / 2], where
     q is the fitted quadratic goal moment per unit of gain and c the quadratic experiment, and
-    precision shrinkage adds E[-ρ γ (κ - 1)]. Their sum is affine in κ, and its zero, floored at
+    precision shrinkage adds E[-λ_κ γ (κ - 1)]. Their sum is affine in κ, and its zero, floored at
     zero, is the precision that the circuit settles at: a weighted average of the fitted curvature
     and one. The per-emission rule that it replaced scales the quadratic contribution γ ι² by the
     quadratic goal residual, the goal residual plus the centred cost κ γ ι² / 2; its fixed point
